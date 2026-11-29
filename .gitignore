@@ -1,0 +1,11 @@
+# norns mod lives at the repo root (repo root == dust/code/mft_arc)
+data/
+*.hex
+
+# probe tooling
+tools/probe/.venv/
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
