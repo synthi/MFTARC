@@ -92,21 +92,26 @@ def ring_frame_block(idx, levels):
     return [SUB_RING_FRAME, idx] + levels
 
 
-def send_blocks(out, blocks):
-    """Send config blocks in as few messages as possible (<= MAX_BLOCKS each)."""
-    batch = []
-    flat = []
+def send_blocks(out, blocks, max_blocks=MAX_BLOCKS, max_bytes=100):
+    """Send config blocks in as few messages as possible.
+
+    Limits: <= max_blocks blocks and <= max_bytes of block data per message, so
+    the SysEx frame (4 header + 1 cmd + blocks + F7) stays under the firmware's
+    127-byte buffer.
+    """
+    chunk = []
+    size = 0
+    n = 0
     for block in blocks:
-        if len(batch) == MAX_BLOCKS:
-            flat.append(batch)
-            batch = []
-        batch.extend(block)
-        if len(batch) >= MAX_BLOCKS * 5:
-            flat.append(batch)
-            batch = []
-    if batch:
-        flat.append(batch)
-    for chunk in flat:
+        if n and (n >= max_blocks or size + len(block) > max_bytes):
+            sysex(out, [CMD_ENC_CONFIG] + chunk)
+            chunk = []
+            size = 0
+            n = 0
+        chunk.extend(block)
+        size += len(block)
+        n += 1
+    if chunk:
         sysex(out, [CMD_ENC_CONFIG] + chunk)
 
 
