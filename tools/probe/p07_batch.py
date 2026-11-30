@@ -1,61 +1,71 @@
-"""p07 - batch limits: 16 indicator blocks in one SysEx, then 16 RGB blocks.
+"""p07 - batch limits: 16 indicator blocks and 16 RGB blocks, one message each.
 
-Checks that concatenated blocks work and that a 16-block message is accepted.
-Minimum message size (header 4 + cmd 1 + blocks + F7) must stay <= 127 bytes.
+Fills all 16 rings and all 16 knob LEDs at once so a partial batch is
+obvious. Restores the device in a finally block, so it always leaves native
+mode even if the process is killed with SIGTERM.
 
-    python3 p07_batch.py
+    python3 p07_batch.py [gate]
 """
 
+import signal
 import sys
 import time
 
 import mido
 
-from common import (HEADER, IND_BAR, banner, enter_native, find_ports,
-                    leave_native, rgb_block, send_blocks, sysex,
-                    indicator_block)
+from common import (HEADER, IND_BAR, banner, cc, enter_native, find_ports,
+                    indicator_block, leave_native, rgb_block, sysex,
+                    wait_for_first_cc)
+
+FULL = 127
 
 
 def message_size(blocks):
     return len(HEADER) + 1 + 5 * len(blocks) + 1
 
 
-def main():
+def flatten(blocks):
+    flat = []
+    for block in blocks:
+        flat.extend(block)
+    return flat
+
+
+def _on_term(signum, frame):
+    raise KeyboardInterrupt("signal %d" % signum)
+
+
+def main(gate=120.0):
     in_name, out_name = find_ports()
-    del in_name
     out = mido.open_output(out_name)
-
     banner("p07 - SysEx batching")
+    signal.signal(signal.SIGTERM, _on_term)
     enter_native(out)
-
-    ind = [indicator_block(i, IND_BAR, 0, 0) for i in range(16)]
-    rgb = [rgb_block(i, 127, 40, 0) for i in range(16)]
-    print("16 indicator blocks -> %d-byte message" % message_size(ind))
-    print("16 RGB blocks       -> %d-byte message" % message_size(rgb))
-    if message_size(ind) > 127 or message_size(rgb) > 127:
-        print("FAIL: message would exceed the 127-byte SysEx buffer")
+    try:
+        ind = [indicator_block(i, IND_BAR, 0, 0) for i in range(16)]
+        rgb = [rgb_block(i, 127, 40, 0) for i in range(16)]
+        print("16 indicator blocks -> %d-byte message" % message_size(ind))
+        print("16 RGB blocks       -> %d-byte message" % message_size(rgb))
+        print("Press any knob once to start (this also wakes the MFT).")
+        sys.stdout.flush()
+        with mido.open_input(in_name) as inp:
+            wait_for_first_cc(inp, gate)
+        sysex(out, [0x01] + flatten(ind))
+        for i in range(16):
+            cc(out, 64 + i, FULL)
+        time.sleep(0.3)
+        sysex(out, [0x01] + flatten(rgb))
+        print("DRAWN: 16 full rings + 16 orange knobs, holding 3 s")
+        sys.stdout.flush()
+        time.sleep(3.0)
+    finally:
+        for i in range(16):
+            cc(out, 64 + i, 0)
+        sysex(out, [0x01] + flatten([rgb_block(i, 0, 0, 0) for i in range(16)]))
         leave_native(out)
-        return 1
-
-    print("sending both; WATCH: all 16 rings become bars, all 16 knobs go orange")
-    sys.stdout.flush()
-    time.sleep(1.0)
-    sysex(out, [0x01] + ind)
-    time.sleep(0.5)
-    sysex(out, [0x01] + rgb)
-
-    input("press Enter once you have looked  ")
-    print()
-    print("OBSERVE: all 16 rings showed a bar ....... PASS/FAIL")
-    print("OBSERVE: all 16 knob RGBs went orange ... PASS/FAIL")
-
-    # leave the device clean
-    send_blocks(out, [indicator_block(i, IND_BAR, 0, 0) for i in range(16)])
-    send_blocks(out, [rgb_block(i, 0, 0, 0) for i in range(16)])
-    leave_native(out)
-    print("native mode OFF")
+        print("native mode OFF (restored)")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(*[float(a) for a in sys.argv[1:2]]))

@@ -170,3 +170,41 @@ def banner(title):
 
 def sleep(seconds):
     time.sleep(seconds)
+
+
+def wait_for_enter(prompt, seconds=3.0):
+    """Wait for Enter when a human is present; otherwise pause briefly."""
+    if sys.stdin.isatty():
+        try:
+            input(prompt)
+            return
+        except EOFError:
+            pass
+    print("%s(no tty: continuing after %.0f s)" % (prompt, seconds))
+    time.sleep(seconds)
+
+
+def wait_for_first_cc(inp, gate=180.0):
+    """Block until the first incoming CC, so a human can read the prompt."""
+    print("waiting for your first touch (max %.0f s) ..." % gate)
+    sys.stdout.flush()
+    deadline = time.monotonic() + gate
+    while time.monotonic() < deadline:
+        for msg in inp.iter_pending():
+            if msg.type == "control_change":
+                return msg
+        time.sleep(0.002)
+    return None
+
+
+def identify(out, inp, timeout=1.0):
+    """Universal Device Inquiry: proves the firmware is alive and replying."""
+    out.send(mido.Message("sysex", data=[0x7E, 0x7F, 0x06, 0x01]))
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        for msg in inp.iter_pending():
+            if (msg.type == "sysex" and len(msg.data) > 4
+                    and msg.data[2] == 0x06):
+                return list(msg.data)
+        time.sleep(0.002)
+    return None

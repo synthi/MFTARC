@@ -18,7 +18,8 @@ import time
 import mido
 
 from common import (HEADER, banner, cc, enter_native, find_ports,
-                    leave_native, ring_frame_block, sysex)
+                    leave_native, ring_frame_block, sysex,
+                    wait_for_first_cc)
 
 HZ = 60.0
 
@@ -70,6 +71,10 @@ def main(ring=0):
           % (13, len(HEADER) + 1 + 13 + 1))
     enter_native(out)
     time.sleep(0.3)
+    print("Press KNOB 1 once to start.")
+    sys.stdout.flush()
+    with mido.open_input(in_name) as inp_gate:
+        wait_for_first_cc(inp_gate, 150.0)
 
     print("\n(a) all 11 LEDs at 127")
     frame(out, ring, [127] * 11)
