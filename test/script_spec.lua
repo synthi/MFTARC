@@ -63,6 +63,15 @@ return function()
   env.now = function() return clk.now end
   local st = mod.init({ arc = env.arc, midi = env.midi, norns = env.norns,
                         now = env.now, globals = {}, log = function() end })
+  -- Which physical knob is ring r of virtual arc d? Comes from the config, because the rows
+  -- are a setting (arc 1 is on the bottom row by default) and this test must not encode a
+  -- particular choice: if the mapping breaks, the knobs below simply stop reaching the arc.
+  local amap = require("arc_map")
+  local function knob_for(d, r)
+    local cfg = st.cfg
+    local row = amap.row_for_arc(cfg.primary_row, d, amap.dir_value(cfg.row_dir))
+    return amap.knob(row - 1, r - 1)
+  end
   -- norns loads the mod with require() (mods.lua), so the script's require() must find the
   -- same instance: that is what package.loaded does there.
   package.loaded["mft_arc/lib/mod"] = mod
@@ -95,12 +104,12 @@ return function()
   end
   t.eq(markers, 16, "init draws a marker on all 16 knobs")
 
-  -- a twist on knob 3 (row 1, ring 4) reaches arc 1 ring 4 and moves only that ring
+  -- a twist on the knob of arc 1 ring 4 reaches arc 1 ring 4 and moves only that ring
   env.midi.norns_add(1, "Midi Fighter Twister")
   local before_other = lit(st, 1, 1)
   local deltas = 0
   for _ = 1, 4 do
-    env.midi.emit(1, { 0xB3, 64 + 3, 65 })
+    env.midi.emit(1, { 0xB3, 64 + knob_for(1, 4), 65 })
     deltas = deltas + 1
   end
   t.eq(deltas, 4, "four detents emitted")
@@ -155,9 +164,9 @@ return function()
   end
   t.eq(moved, 16, "all 16 knobs still have content after the memory test")
 
-  -- pressing knob 1 of a row reaches the row's arc key (n = 1 by default)
+  -- pressing the first knob of a row reaches that row's arc key (n = 1 by default)
   s.lines = {}
-  env.midi.emit(1, { 0xB3, 80 + 0, 127 }) -- knob 0 = first of row 1 = arc 1
+  env.midi.emit(1, { 0xB3, 80 + knob_for(1, 1), 127 }) -- first knob of arc 1's row
   t.ok(has("KEY arc 1"), "the script saw key arc 1: " .. table.concat(s.lines, " | "))
   package.loaded["mft_arc/lib/mod"] = nil
   mod.cleanup(st, false)

@@ -20,6 +20,16 @@ local function init(env, over)
   return mod.init(opts)
 end
 
+-- The routing tests are about knob -> (arc, ring), not about where arc 1 sits today, so
+-- they pin the rows to "arc 1 on top, going down": knob 1 is arc 1 ring 1, knob 5 is arc 2
+-- ring 1, and knob numbers stay readable. The default (arc 1 at the bottom, going up) has
+-- its own test further down, and the menu can change either value.
+local function pin_rows(st)
+  local cfg = require("config")
+  mod.set_config(st, cfg.merge(st.cfg, { primary_row = 1, row_dir = "down" }))
+  return st
+end
+
 -- Walk the SysEx blocks of every message sent so far and count the messages whose ring
 -- blocks are all zero (a "black" frame). Block sizes: 00/01/02 are 5 bytes, 03 is 13.
 local function count_blacks(env, from)
@@ -79,7 +89,7 @@ return function()
     env.arc.vports[1].name = real.name
     env.arc.update_devices()
     t.eq(env.arc.vports[1].device, real, "real arc on vport 1 after the assignment")
-    local st = init(env)
+    local st = pin_rows(init(env))
     t.eq(env.arc.devices[201].port, 2, "virtual 1 goes to vport 2, no collision")
     t.eq(env.arc.devices[202].port, 3, "virtual 2 to vport 3")
     t.eq(env.arc.devices[203].port, 4, "virtual 3 to vport 4")
@@ -98,7 +108,7 @@ return function()
   -- wiring the vports is what makes arc.connect() work ---------------------
   do
     local env = new_env()
-    local st = init(env)
+    local st = pin_rows(init(env))
     -- before the fix, registering the devices left every vport called "none": the script
     -- got a vport with no device, device.port stayed nil, and _norns.arc.delta() dropped
     -- everything. This is the assertion that would have caught the silent no-op on hardware.
@@ -173,7 +183,7 @@ return function()
   -- twist -> delta, press -> key -----------------------------------------
   do
     local env = new_env()
-    local st = init(env)
+    local st = pin_rows(init(env))
     env.midi.norns_add(1, "Midi Fighter Twister")
     local got = {}
     for k = 1, 4 do
@@ -199,7 +209,7 @@ return function()
   -- key_from = any, key_n = ring ----------------------------------------
   do
     local env = new_env()
-    local st = init(env)
+    local st = pin_rows(init(env))
     st.cfg.key_from = "any"
     st.cfg.key_n = "ring"
     env.midi.norns_add(1, "Midi Fighter Twister")
@@ -325,6 +335,7 @@ return function()
     local cfg = require("config")
     local c = cfg.merge(cfg.defaults, nil)
     c.primary_row = 2 -- arc 1 on the second row, arc 4 on the first
+    c.row_dir = "down"
     mod.set_config(st, c)
     t.eq(st.slots[1][1].knob, 4, "arc 1 ring 1 is knob 5 (index 4)")
     t.eq(st.slots[1][1].row, 2, "arc 1 sits on row 2")
@@ -353,6 +364,66 @@ return function()
     mod.cleanup(st, true)
   end
 
+  -- the shipped default: arc 1 on the bottom row, arcs stacking upwards -----
+  do
+    local env = new_env()
+    local st = init(env) -- nothing pinned: this is what a fresh install does
+    t.eq(st.cfg.primary_row, 4, "arc 1 lives on row 4, the bottom one")
+    t.eq(st.cfg.row_dir, "up", "and the arcs go up from there")
+    local rows = {}
+    for d = 1, 4 do rows[d] = st.slots[d][1].row end
+    t.eq(table.concat(rows, ","), "4,3,2,1", "bottom to top are arcs 1..4, with no jump")
+    t.eq(st.slots[1][4].knob, 15, "arc 1 ring 4 is knob 16 (bottom right)")
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local heard = {}
+    for k = 1, 4 do
+      env.arc.vports[k].delta = function(n, d) heard[#heard + 1] = k .. ":" .. n .. ":" .. d end
+    end
+    env.midi.emit(1, { 0xB3, 64 + 15, 65 }) -- bottom right knob
+    t.eq(heard[1], "1:4:8", "the bottom right knob turns arc 1 ring 4")
+    env.midi.emit(1, { 0xB3, 64 + 0, 65 }) -- top left knob
+    t.eq(heard[2], "4:1:8", "the top left knob turns arc 4 ring 1")
+    mod.cleanup(st, true)
+  end
+
+  -- colours reach the panel, per knob --------------------------------------
+  do
+    local function rgb_on_panel(env, knob)
+      local best
+      for i = 1, #env.sent do
+        local b = env.sent[i].bytes
+        if b[6] == mft.CONFIG_SUB then
+          local pos = 7
+          while pos + 4 <= #b do
+            if b[pos] == 0x01 and b[pos + 1] == knob then
+              best = { b[pos + 2], b[pos + 3], b[pos + 4] }
+            end
+            pos = pos + 5
+          end
+        end
+      end
+      return best
+    end
+
+    local env = new_env()
+    local st = init(env)
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local white = rgb_on_panel(env, 0)
+    t.eq(white[1], 127, "a fresh install sends white to knob 1")
+    t.eq(white[3], 127, "on all three channels")
+    mod.set_field(st, "color", "red")
+    local red = rgb_on_panel(env, 0)
+    t.eq(red[1], 127, "changing the colour resends the config: red")
+    t.eq(red[2], 0, "with no green")
+    t.eq(red[3], 0, "and no blue")
+    -- per arc: knob 1 is on the top row, which is arc 4 with the default rows
+    mod.set_field(st, "color_mode", "arc")
+    local arc4 = rgb_on_panel(env, 0)
+    t.eq(arc4[1], st.cfg.rings[4].rgb[1], "per arc: the top row takes arc 4's base colour")
+    t.eq(arc4[3], st.cfg.rings[4].rgb[3], "all of it")
+    mod.cleanup(st, true)
+  end
+
   -- keepalive: static content sends nothing, then the same frame again ------
   do
     -- knob -> "levels" for every ring block in messages [from..to]
@@ -376,7 +447,7 @@ return function()
     end
 
     local env = new_env()
-    local st = init(env)
+    local st = pin_rows(init(env))
     env.midi.norns_add(1, "Midi Fighter Twister")
     env.arc.vports[1]:segment(1, 0, 1, 15)
     env.advance(0.1)
@@ -480,7 +551,7 @@ return function()
     clk.run = function(f) clk.runs = clk.runs + 1; return 100 + clk.runs, f end
     clk.cancel = function(id) clk.cancelled = clk.cancelled + 1 end
     clk.sleep = function() end
-    local st = init(env, { globals = { clock = clk } })
+    local st = pin_rows(init(env, { globals = { clock = clk } }))
     t.eq(clk.runs, 1, "the tick coroutine starts on init")
     local dev = env.midi.norns_add(1, "Midi Fighter Twister")
     t.ok(dev.event ~= nil, "device claimed")

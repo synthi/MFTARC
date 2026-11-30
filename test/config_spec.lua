@@ -100,14 +100,17 @@ return function()
   t.eq(type(c.encode(d)), "string", "encoder returns text")
 
   -- lifecycle fields ------------------------------------------------------
-  t.eq(d.primary_row, 1, "primary_row defaults to the top row")
+  t.eq(d.primary_row, 4, "arc 1 defaults to the bottom row")
+  t.eq(d.row_dir, "up", "and the next arc goes up: rows read bottom to top as arcs 1..4")
   t.eq(d.idle_minutes, 0, "the keepalive never stops on its own by default")
   local cfg = c.sanitise(c.merge(d, { primary_row = 3, idle_minutes = 12 }), d)
   t.eq(cfg.primary_row, 3, "primary_row accepted")
   t.eq(cfg.idle_minutes, 12, "idle_minutes accepted")
   t.eq(c.sanitise(c.merge(d, { primary_row = 0 }), d).primary_row, 1, "primary_row 0 -> 1")
   t.eq(c.sanitise(c.merge(d, { primary_row = 99 }), d).primary_row, 4, "primary_row clamped to 4")
-  t.eq(c.sanitise(c.merge(d, { primary_row = "x" }), d).primary_row, 1, "garbage -> default")
+  t.eq(c.sanitise(c.merge(d, { primary_row = "x" }), d).primary_row, 4, "garbage -> default")
+  t.eq(c.sanitise(c.merge(d, { row_dir = "down" }), d).row_dir, "down", "row_dir down")
+  t.eq(c.sanitise(c.merge(d, { row_dir = "sideways" }), d).row_dir, "up", "garbage -> up")
   t.eq(c.sanitise(c.merge(d, { idle_minutes = -5 }), d).idle_minutes, 0, "negative idle -> 0")
   t.eq(c.sanitise(c.merge(d, { idle_minutes = 1e9 }), d).idle_minutes, 1440, "idle capped at a day")
   t.eq(c.sanitise(c.merge(d, { idle_minutes = 2.7 }), d).idle_minutes, 2, "idle is whole minutes")
@@ -117,5 +120,48 @@ return function()
   local rt = c.load(TMP, d)
   t.eq(rt.primary_row, 4, "primary_row survives save/load")
   t.eq(rt.idle_minutes, 7, "idle_minutes survives save/load")
+  os.remove(TMP)
+
+  -- colours -------------------------------------------------------------
+  t.eq(d.color_mode, "single", "one colour for the whole panel by default")
+  t.eq(d.color, "white", "and it is white")
+  t.eq(#c.palette_names >= 8, true, "the palette has something to choose from")
+  for i = 1, #c.palette_names do
+    local n = c.palette_names[i]
+    t.ok(c.palette[n] ~= nil, "palette name " .. n .. " resolves")
+    t.eq(#c.palette[n], 3, n .. " is an RGB triple")
+  end
+  t.eq(c.sanitise(c.merge(d, { color = "chartreuse" }), d).color, "white",
+    "unknown colour falls back to white")
+  t.eq(c.sanitise(c.merge(d, { color_mode = "rainbow" }), d).color_mode, "single",
+    "unknown mode falls back to single")
+
+  local one = c.sanitise(c.merge(d, { color = "red" }), d)
+  local tbl = c.rgb_table(one)
+  t.eq(tbl[1][1][1], 127, "single: ring 1 of arc 1 is red")
+  t.eq(tbl[4][4], tbl[1][1], "single: every ring shares the same colour")
+
+  local per_arc = c.sanitise(c.merge(d, { color_mode = "arc" }), d)
+  local ta = c.rgb_table(per_arc)
+  t.eq(ta[1][3], per_arc.rings[1].rgb, "per arc: arc 1 uses base colour 1")
+  t.eq(ta[2][3], per_arc.rings[2].rgb, "per arc: arc 2 uses base colour 2")
+  t.eq(ta[1][1], ta[1][4], "per arc: a row is one colour")
+
+  local per_knob = c.sanitise(c.merge(d, { color_mode = "knob" }), d)
+  local tk = c.rgb_table(per_knob)
+  t.eq(tk[1][2], per_knob.rings[2].rgb, "per knob: ring 2 uses base colour 2")
+  t.eq(tk[3][2], tk[1][2], "per knob: a column is one colour")
+  t.ok(tk[1][1] ~= tk[1][2], "per knob: neighbouring columns differ")
+
+  -- a version 1 file (before row_dir existed) gets the new row defaults ---
+  local f2 = io.open(TMP, "w")
+  f2:write("return { version = 1, primary_row = 1, scale = 5, rings = {} }\n")
+  f2:close()
+  local up, found = c.load(TMP, d)
+  t.eq(found, true, "old file still loads")
+  t.eq(up.scale, 5, "its real settings are kept")
+  t.eq(up.primary_row, 4, "but the row defaults to the bottom, not to the old top")
+  t.eq(up.row_dir, "up", "and the direction is the new default")
+  t.eq(up.version, 2, "and the file is now version 2 when saved again")
   os.remove(TMP)
 end

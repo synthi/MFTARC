@@ -16,7 +16,7 @@ local function ring(map, seam, rgb)
 end
 
 M.defaults = {
-  version = 1,
+  version = 2,
   -- input
   scale = 8,
   accel = true,
@@ -44,9 +44,18 @@ M.defaults = {
   -- lifecycle
   blank_delay = 0.25, -- seconds before a cleanup blank is sent (0 = immediately)
   arc_id_base = 200,  -- virtual arc device ids 200..204 (real arcs use small ids)
-  primary_row = 1,    -- physical row (1..4, top to bottom) that arc 1 / vport 1 draws on
+  -- which physical row each virtual arc draws on: arc 1 on row primary_row, the rest
+  -- following it in direction row_dir ("up" or "down"), wrapping at the edge.
+  -- Default: arc 1 at the bottom, arc 4 at the top (rows 1..4 read top to bottom).
+  primary_row = 4,
+  row_dir = "up",
   idle_minutes = 0,   -- stop the keepalive after this much inactivity (0 = never stop)
   match_name = { "twister" }, -- lower-case substrings of the MIDI device name
+  -- colour of the 16 rings. "single": one colour everywhere; "arc": one per virtual arc
+  -- (row), reusing the four base colours below; "knob": one per column, as the four
+  -- base colours are laid out by default. `color` names one entry of palette.
+  color_mode = "single",
+  color = "white",
   rings = {
     ring("compress", "south", { 127, 48, 0 }),
     ring("compress", "south", { 0, 96, 127 }),
@@ -54,6 +63,60 @@ M.defaults = {
     ring("compress", "south", { 96, 96, 0 }),
   },
 }
+
+-- Named colours for the menu (one encoder, no RGB triples). Values are the MIDI
+-- fighter's 0..127 scale. Anything not in here is rejected by sanitise().
+M.palette = {
+  white   = { 127, 127, 127 },
+  warm    = { 127, 96, 48 },
+  amber   = { 127, 72, 0 },
+  orange  = { 127, 48, 0 },
+  red     = { 127, 0, 0 },
+  pink    = { 127, 0, 64 },
+  magenta = { 127, 0, 127 },
+  purple  = { 72, 0, 127 },
+  violet  = { 48, 32, 127 },
+  blue    = { 0, 32, 127 },
+  cyan    = { 0, 96, 127 },
+  ice     = { 64, 112, 127 },
+  green   = { 0, 127, 32 },
+  lime    = { 96, 127, 0 },
+  yellow  = { 127, 110, 0 },
+}
+
+M.palette_names = { "white", "warm", "amber", "orange", "red", "pink", "magenta",
+                    "purple", "violet", "blue", "cyan", "ice", "green", "lime", "yellow" }
+
+M.color_modes = { "single", "arc", "knob" }
+
+-- Colour (r, g, b) of ring `r` of virtual arc `d`, as a table the caller must not mutate.
+-- Modes:
+--   single  one colour for the whole panel
+--   arc     arc d takes the base colour d (rings[1..4]; by default orange/cyan/purple/yellow)
+--   knob    ring r takes the base colour r, so a column has one colour (the old behaviour)
+function M.rgb_for(cfg, d, r)
+  local mode = cfg.color_mode or "single"
+  local pal = M.palette[cfg.color] or M.palette.white
+  if mode == "arc" then
+    local ring_cfg = cfg.rings[((d - 1) % #cfg.rings) + 1]
+    return ring_cfg and ring_cfg.rgb or pal
+  elseif mode == "knob" then
+    local ring_cfg = cfg.rings[((r - 1) % #cfg.rings) + 1]
+    return ring_cfg and ring_cfg.rgb or pal
+  end
+  return pal
+end
+
+-- 4x4 [arc][ring] colour table, built once per config change so the tick never
+-- resolves a name or a mode.
+function M.rgb_table(cfg)
+  local out = {}
+  for d = 1, #cfg.rings do
+    out[d] = {}
+    for r = 1, #cfg.rings do out[d][r] = M.rgb_for(cfg, d, r) end
+  end
+  return out
+end
 
 function M.path(dir)
   if not dir or dir == "" then return M.FILENAME end
@@ -109,6 +172,9 @@ function M.sanitise(cfg, defaults)
   cfg.blank_delay = clamp(cfg.blank_delay, 0, 5, defaults.blank_delay)
   cfg.arc_id_base = math.floor(clamp(cfg.arc_id_base, 100, 60000, defaults.arc_id_base))
   cfg.primary_row = math.floor(clamp(cfg.primary_row, 1, arc_map.ROWS, defaults.primary_row))
+  cfg.row_dir = (cfg.row_dir == "down") and "down" or "up"
+  if not M.palette[cfg.color] then cfg.color = defaults.color end
+  if cfg.color_mode ~= "arc" and cfg.color_mode ~= "knob" then cfg.color_mode = "single" end
   cfg.idle_minutes = math.floor(clamp(cfg.idle_minutes, 0, 1440, defaults.idle_minutes))
   if type(cfg.dither) ~= "boolean" then cfg.dither = defaults.dither end
   cfg.key_from = (cfg.key_from == "any") and "any" or "first"
@@ -203,6 +269,10 @@ function M.save(path, cfg)
 end
 
 -- Returns cfg, found. A missing or broken file yields the defaults and found = false.
+-- A version 1 file predates row_dir and had primary_row = 1 (top row) as its default, so
+-- its rows are dropped and the new defaults apply: the file was never edited by hand in
+-- that case, and keeping primary_row = 1 would leave arc 1 on the wrong row after the
+-- upgrade. Everything else in the file (levels, rings, colours) is kept.
 function M.load(path, defaults)
   defaults = defaults or M.defaults
   local fallback = M.sanitise(M.merge(defaults, nil), defaults)
@@ -215,6 +285,12 @@ function M.load(path, defaults)
   if not chunk then return fallback, false end
   local ok, t = pcall(chunk)
   if not ok or type(t) ~= "table" then return fallback, false end
+  local version = tonumber(t.version) or 0
+  if version < 2 then
+    t.primary_row = nil
+    t.row_dir = nil
+  end
+  t.version = defaults.version
   return M.sanitise(M.merge(defaults, t), defaults), true
 end
 

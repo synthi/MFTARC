@@ -11,20 +11,29 @@ esperado y la línea que hay que reportar. Si algo falla, lo primero es `m.statu
    de posición (`out_mode = "position"`) y hay que volver a flashear.
 2. **Midi Fighter Utility**: `Sleep = 1 min` (campo 36 = 1; comprobable con
    `tools/probe/p12c_config.py`). El resto de ajustes dan igual: el mod fija su propio color,
-   brillo e indicador. Canal de sistema: el de siempre (4 → status `0xB3`).
+   brillo e indicador (y se cambian en `PARAMETERS > MOD - MFT ARC`, ver paso 0b). Canal de
+   sistema: el de siempre (4 → status `0xB3`).
 3. **Instalación** (en este norns de escritorio, el dust es `~/Documents/Grey Area`,
    symlinkeado desde `~/Library/GreyArea/we/dust`):
+   ```
+   ./tools/install.sh        # desde el repo; copia lib/, test/, docs/ y el script de prueba
+   ```
    ```
    ~/Documents/Grey Area/code/mft_arc/                 <- mod (lib/ es lo que carga)
    ~/Documents/Grey Area/code/mft_arc_test/mft_arc_test.lua   <- script de prueba
    ```
+   El instalador **borra** `code/mft_arc/scripts` y `code/mft_arc/tools` de copias viejas: el
+   selector de scripts (`lua/core/menu/select.lua:62`) lista todo `*.lua` bajo `dust/code`
+   menos lo que esté en `lib|data|crow|test|docs`, así que esas dos carpetas salían como dos
+   "scripts" de más que no hacían nada. Tras instalarlo, `SYSTEM > SELECT` debe enseñar **un
+   solo** script nuevo: `mft_arc_test`.
    Los mods se cargan **solo al arrancar** (`lua/core/startup.lua:125`, `mods.load(..., true)`),
    así que después de copiarlo hay que reiniciar: `SYSTEM > RESTART` (o cerrar y abrir la app).
    `mft_arc` ya está en `data/system.mods`; si en `SYSTEM > MODS` aparece con `-`, girar el
    encoder 3 a la derecha para habilitarlo (eso solo escribe la lista: el load es al arrancar).
 4. Comprobar que se copió entero, desde una terminal:
    ```
-   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 716 passed, 0 failed
+   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 885 passed, 0 failed
    ```
    (cualquier `lua` 5.3 vale; si no hay, basta con ver que existe `lib/mod.lua`).
 
@@ -37,6 +46,7 @@ Con el mod cargado, maiden tiene que decir, sin que ningún script lo pida:
 ```
 loading mod: mft_arc (mft_arc/lib/mod)
 mft_arc: 4 virtual arcs, 4 wired to vports
+mft_arc: arc 1 on row 4, settings in PARAMETERS > MOD - MFT ARC
 ```
 
 Y en `SYSTEM > DEVICES > ARC` aparecen **`MFT_ARC 1`..`MFT_ARC 4`** (son los cuatro arcos de
@@ -54,9 +64,34 @@ Si en lugar de eso no hay nada de nada:
 | el MFT sigue en su banco, `arcs=4/4` | el device no coincide: `m.status()` dice `no device` o un nombre que no tiene "twister" |
 
 `m.status()` (en maiden) resume todo en una línea:
-`mft_arc: Midi Fighter Twister | native=true | arcs=4/4 | 0 events | 7 msgs | 0 rings pending`.
+`mft_arc: Midi Fighter Twister | native=true | arcs=4/4 | arc1=row4 up | 0 events | 7 msgs | 0 rings pending`.
 `arcs=wired/registered` es el número que importa: **si el segundo no es 4, no hay arcos; si el
-primero no es 4, ningún script puede alcanzarlos**.
+primero no es 4, ningún script puede alcanzarlos**. `arc1=rowN up|down` dice en qué fila está
+el arco 1 y hacia dónde siguen los demás.
+
+## 0b. El menú de ajustes (`PARAMETERS > MOD - MFT ARC`)
+
+Al final de la lista de parámetros hay un grupo `MOD - MFT ARC` con 21 entradas (18 ajustes +
+3 acciones). Comprobación mínima, sin tocar nada más:
+
+1. `PARAMETERS` → bajar hasta `MOD - MFT ARC` → `arc 1 on row` tiene que valer **4** y
+   `next arc goes` **up** (arco 1 en la fila de abajo, arco 4 arriba).
+2. Girar `arc 1 on row` a 1: los cuatro arcos cambian de fila **al instante**, y el reparto
+   sigue teniendo sentido (`next arc goes` = `up` → arco 1 arriba, 2 debajo, ...). Volver a 4.
+3. `led colour` = `single` (blanco) por defecto: los 16 anillos del mismo color. Poner
+   `per arc` y luego `per knob` (este último es el de antes: un color por columna). Volver a
+   `single`.
+4. Girar `colour` unas cuantas posiciones: el panel entero cambia de color mientras girás.
+5. Con `+ save settings`, maiden dice `mft_arc: settings saved to .../data/mft_arc/`. Sin
+   pulsarlo, el archivo se escribe solo 1,5 s después del último giro.
+6. Cambiar `arc 1 on row` a 1 y **cambiar de script** (SELECT → cualquier otro y volver): el
+   valor tiene que seguir en 1 (el grupo se reconstruye en `script_post_init` con el valor que
+   el mod está usando de verdad). Volver a 4.
+
+Si el grupo no aparece: `params:clear()` de `script.clear()` (`lua/core/script.lua:108`) se
+lleva los parámetros de cualquier mod en cada cambio de script; el mod los vuelve a añadir
+desde `hook.script_post_init`. Si en maiden sale `invalid paramset index: mft_arc_...` es que
+alguien leyó un parámetro antes de añadirlo (eso es un bug de otro mod, no de este).
 
 Un cambio de script desconecta medio norns (`script.lua` mata el clock y anula `dev.event` en
 todos los devices), así que el mod se re-arma desde `hook.script_post_init`; la prueba es que
@@ -82,11 +117,15 @@ script que no dibuja (p. ej. `awake`)? ¿vuelve el banco al desactivar el mod? �
 
 Seleccionar el script `mft_arc_test`. Girar los 16 knobs; pulsar el primer knob de cada fila.
 
-**Esperado**: cada knob enciende **un** marcador que lo identifica (knob 1 en las 7:30, knob
-16 justo antes, en orden) y una barra que crece en el sentido de las agujas al girar; girar
-el knob 5 no toca el 1. Pulsar el knob 1 de una fila tiñe de brillante la fila entera (la
-tecla del arc llega como `key`). La pantalla de la norns nombra el último evento
-(`arc d ring r ±n` / `KEY arc d n=1`).
+**Esperado**: cada knob enciende **un** marcador fijo que lo identifica (el del arco 1 ring 1
+cae cerca de las 7:30 y siguen uno por knob hasta el arco 4 ring 4, justo antes) y una barra
+que crece en el sentido de las agujas al girar; girar un knob no toca a los demás. El marcador
+no se mueve: lo que se mueve es la barra, y esa es toda la imagen (si un script "hace cosas
+distintas según la posición", es que la barra está enseñando el valor de ese knob). Pulsar un
+knob tiñe de brillante toda su fila (la tecla del arc llega como `key`). La pantalla de la
+norns enseña la fila de cada arco (`a1..a4 rows 4 3 2 1 up` con el defecto) y el último evento
+(`a2 r1 = 17/64` / `KEY arc 1 n=1 z=1`); al arrancar, maiden imprime las mismas tres líneas de
+ayuda.
 
 Después: **ENC 1** (test de CPU) y **ENC 2** (10 s de memoria, con dibujo moviéndose).
 
@@ -96,7 +135,7 @@ el giro sin saltos? ¿llega la tecla en las 4 filas? Copiar de maiden las dos l�
 
 ## 3. A/B a ojo, con la config en vivo
 
-Sin menú todavía (Phase 4), la config se cambia desde maiden. Para cada par, mirar el MFT
+Desde `PARAMETERS > MOD - MFT ARC` (paso 0b), no desde maiden. Para cada par, mirar el MFT
 unos segundos con `mft_arc_test` girando un knob lento, y volver atrás:
 
 ```
@@ -127,7 +166,7 @@ estilos E y F), `easygrain` (E y A), `silos` y `gridofpoints` (C), `ribbons` (D)
 **Esperado**: se reconoce lo que el script dibuja (una barra donde hay una barra, un punto
 donde hay un punto, un arco de nivel donde hay un arco) y el giro responde 1:1 con el giro
 físico, sin saltos ni zonas muertas. Un script que sólo usa `arc.connect(1)` deja las otras
-tres filas oscuras: es correcto.
+tres filas oscuras y dibuja en la **de abajo** (arco 1 = fila 4 por defecto): es correcto.
 
 **Reportar (≤10 líneas, 1–2 por script)**: ¿se entiende lo que dibuja? ¿los deltas se
 sienten bien? ¿algún script dibuja "al revés" o con el hueco en el sitio equivocado (sería

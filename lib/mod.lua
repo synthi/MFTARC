@@ -35,6 +35,7 @@ local af = require("arc_frame")
 local aq = require("out_queue")
 local amap = require("arc_map")
 local reduce = require("ring_reduce")
+local mparams = require("mod_params")
 
 local M = {}
 
@@ -49,6 +50,11 @@ local function default_now(g)
     return function() return g.clock.get_seconds() end
   end
   return function() return os.clock() end
+end
+
+-- helper for the two places that need the row direction as a number
+local function row_dir(cfg)
+  return amap.dir_value(cfg and cfg.row_dir)
 end
 
 -- per-slot render options, built once per config change
@@ -75,6 +81,10 @@ local function new_state(opts)
     now = opts.now or default_now(g),
     path = opts.path,
     cfg = nil,
+    cfg_dir = nil,
+    cfg_dirty_at = nil,
+    params = opts.params or (g and g.params),
+    rgb = nil,             -- [arc][ring] colour table, built by apply_config
     queue = nil,
     dev = nil,
     native = false,
@@ -110,6 +120,17 @@ local function new_state(opts)
       }
     end
   end
+  -- the parameter actions (lib/mod_params) call back into the mod through these
+  st.set_field = function(field, value) M.set_field(st, field, value) end
+  st.on_status = function() st.log(M.status(st)) end
+  st.on_save = function()
+    local ok = M.save_config(st)
+    st.log("mft_arc: settings " .. (ok and "saved to " or "NOT saved: ") .. tostring(st.cfg_dir))
+  end
+  st.on_reload = function()
+    local cfg = M.reload_config(st)
+    st.log("mft_arc: settings reloaded" .. (cfg and "" or " (no file)"))
+  end
   return st
 end
 
@@ -140,13 +161,18 @@ end
 
 local function apply_config(st, cfg)
   st.cfg = cfg
+  st.rgb = cfgmod.rgb_table(cfg)
+  local dir = row_dir(cfg)
   for d = 1, amap.ROWS do
-    local row = amap.row_for_arc(cfg.primary_row, d)
+    local row = amap.row_for_arc(cfg.primary_row, d, dir)
     for r = 1, amap.COLS do
       local slot = st.slots[d][r]
       slot.opts = slot_opts(cfg, cfg.rings[r])
       slot.knob = amap.knob(row - 1, r - 1)
       slot.row = row
+      -- ring_render caches "this frame did not change": a new ceiling or kernel must not be
+      -- swallowed by that cache, so drop the memo (the smoothed levels survive in prev)
+      if slot.st then slot.st.seen = nil; slot.st.settled = false end
     end
   end
   st.queue = new_queue(st)
@@ -174,9 +200,10 @@ end
 function M.send_config(st)
   local cfg = st.cfg
   local blocks = {}
+  local dir = row_dir(cfg)
   for i = 0, mft.N_KNOBS - 1 do
-    local r = i % amap.COLS + 1
-    local rgb = cfg.rings[r].rgb
+    local d, r = amap.arc_ring(cfg.primary_row, i, dir)
+    local rgb = st.rgb[d][r]
     blocks[#blocks + 1] = mft.block_indicator(i, 1, 0, 0)
     blocks[#blocks + 1] = mft.block_rgb(i, rgb[1], rgb[2], rgb[3])
     blocks[#blocks + 1] = mft.block_input_mode(i, cfg.velocity and 1 or 0, 0)
@@ -401,7 +428,7 @@ function M.on_midi_event(st, data)
   local ev = st.ev
   local cfg = st.cfg
   if not cfg then return false end
-  local d, r = amap.arc_ring(cfg.primary_row, ev.index)
+  local d, r = amap.arc_ring(cfg.primary_row, ev.index, row_dir(cfg))
   st.events = st.events + 1
   if ev.kind == "twist" then
     local delta = amap.scale_delta(ev.value, {
@@ -533,6 +560,7 @@ end
 function M.tick(st)
   st = st or S
   if not st or not st.cfg then return 0 end
+  M.maybe_save(st) -- menu edits are written to disk once the turning stops
   if not st.dev or not st.native then return 0 end -- nothing to draw on
   local n = M.paint(st, false)
   M.keepalive(st)
@@ -656,6 +684,7 @@ function M.rearm(st)
   M.register_arcs(st)  -- devices survive; a vport may have been released meanwhile
   st.hooked = false
   M.install_hooks(st)  -- re-hooks midi.add/remove and re-claims dev.event
+  M.add_params(st)     -- params:clear() wiped our group (script.lua:108)
   M.start_tick(st)
   st.active_at = st.now()
   return true
@@ -703,6 +732,7 @@ function M.init(opts)
     cfg = cfgmod.sanitise(cfgmod.merge(cfgmod.defaults, nil))
   end
   apply_config(st, cfg)
+  st.cfg_dir = dir
   -- a script change must not leave the previous drawing frozen on the panel
   for d = 1, amap.ROWS do
     for r = 1, amap.COLS do af.all(st.slots[d][r].frame, 0) end
@@ -714,6 +744,7 @@ function M.init(opts)
   M.install_hooks(st)
   M.start_tick(st)
   install_lifecycle_hook(st)
+  M.add_params(st)
   -- visible in maiden: with a silent failure the only symptom is "no arcs at all", which is
   -- indistinguishable from the mod not being loaded
   if n == 0 then
@@ -722,6 +753,8 @@ function M.init(opts)
     st.log(string.format("mft_arc: %d virtual arcs, %d wired to vports%s", n, wired,
       (wired < n) and " (real arcs keep the rest)" or ""))
   end
+  st.log(string.format("mft_arc: arc 1 on row %d, settings in PARAMETERS > %s",
+    cfg.primary_row, mparams.GROUP))
   return st
 end
 
@@ -753,6 +786,73 @@ function M.set_config(st, cfg)
   return out
 end
 
+-- One setting changed from the menu (lib/mod_params actions land here). Everything is
+-- rebuilt through set_config, which sanitises: the parameter is then pushed back with the
+-- sanitised value, so the menu shows what the mod really uses (ceiling >= floor, ...).
+-- Colour/velocity/input mode only travel in the config SysEx, so that is resent; the frames
+-- are repainted at once instead of waiting for the next tick.
+M.SAVE_DELAY = 1.5 -- seconds of quiet before the config is written to disk
+
+function M.set_field(st, field, value)
+  st = st or S
+  if not st or not st.cfg then return false end
+  st.cfg[field] = value
+  M.set_config(st, st.cfg)
+  mparams.sync(st, st.params)
+  if st.dev then
+    if st.native then M.send_config(st) end
+    M.paint(st, false) -- not forced: an empty panel stays dark
+  end
+  st.cfg_dirty_at = st.now() -- autosaved by maybe_save() from the tick
+  return true
+end
+
+function M.save_config(st)
+  st = st or S
+  if not st or not st.cfg then return false end
+  st.cfg_dirty_at = nil
+  local dir = st.cfg_dir
+  if not dir then return false end
+  return cfgmod.save(cfgmod.path(dir), st.cfg)
+end
+
+-- Re-read the file from disk (the "+ reload settings" trigger), discarding menu edits
+-- that were not saved yet.
+function M.reload_config(st)
+  st = st or S
+  if not st then return nil end
+  local dir = st.cfg_dir
+  if not dir then return nil end
+  local cfg, found = cfgmod.load(cfgmod.path(dir))
+  if not found then cfg = cfgmod.sanitise(cfgmod.merge(cfgmod.defaults, nil)) end
+  st.cfg_dirty_at = nil
+  M.set_config(st, cfg)
+  mparams.sync(st, st.params)
+  if st.dev then
+    if st.native then M.send_config(st) end
+    M.paint(st, false)
+  end
+  return cfg
+end
+
+-- Write the config once the menu has been quiet for SAVE_DELAY: a number parameter fires
+-- its action on every encoder tick, and one file write per tick on an SD card is not kind.
+function M.maybe_save(st)
+  st = st or S
+  if not st or not st.cfg_dirty_at or not st.cfg_dir then return false end
+  if st.now() - st.cfg_dirty_at < M.SAVE_DELAY then return false end
+  return M.save_config(st)
+end
+
+-- The settings menu. Idempotent, and called again after every script change because
+-- script.clear() empties the parameter set (lua/core/script.lua:108).
+function M.add_params(st)
+  st = st or S
+  if not st then return false end
+  if not st.params then st.params = st.globals and st.globals.params end
+  return mparams.build(st, st.params)
+end
+
 function M.state() return S end
 
 function M.status(st)
@@ -770,8 +870,9 @@ function M.status(st)
     end
   end
   return string.format(
-    "mft_arc: %s | native=%s | arcs=%d/%d | %d events | %d msgs | %d rings pending%s%s",
+    "mft_arc: %s | native=%s | arcs=%d/%d | arc1=row%d %s | %d events | %d msgs | %d rings pending%s%s",
     st.dev and st.dev.name or "no device", tostring(st.native), wired, st.arcs or 0,
+    (st.cfg and st.cfg.primary_row) or 0, (st.cfg and st.cfg.row_dir) or "?",
     st.events, st.msgs,
     st.queue and st.queue:pending() or 0,
     st.cfg and st.cfg.out_mode == "position" and " (stock firmware)" or "",

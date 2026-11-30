@@ -21,23 +21,34 @@ function M.arc(i) return M.row(i) + 1 end
 function M.ring(i) return M.col(i) + 1 end
 function M.knob(row, col) return row * M.COLS + col end
 
--- Rows and virtual arcs are the same set, rotated: arc 1 (what Arc.connect(1) returns)
--- is row `primary` (1..4), arc 2 the next row down, wrapping. primary = 1 is the
--- identity. cfg.primary_row decides which physical row the first vport draws on.
-function M.row_for_arc(primary, d)
+-- Rows and virtual arcs are the same set, walked from an anchor: arc 1 is row `primary`
+-- (1..4, top to bottom) and the rest follow it in direction `dir` (+1 = next row down,
+-- -1 = next row up), wrapping at the edge. primary = 1 with dir = 1 is the identity.
+-- The default (primary_row = 4, row_dir = "up") puts arc 1 on the bottom row and arc 4 on
+-- the top: rows read bottom-to-top as arcs 1..4, with no jump in the middle, which is what
+-- a player holding the panel by the bottom row expects.
+function M.row_for_arc(primary, d, dir)
   primary = primary or 1
   d = d or 1
-  return (primary - 1 + (d - 1)) % M.ROWS + 1
+  if dir == nil then dir = 1 elseif dir < 0 then dir = -1 else dir = 1 end
+  return (primary - 1 + (d - 1) * dir) % M.ROWS + 1
 end
 
-function M.arc_for_row(primary, row)
+function M.arc_for_row(primary, row, dir)
   primary = primary or 1
-  return (row - primary) % M.ROWS + 1
+  if dir == nil then dir = 1 elseif dir < 0 then dir = -1 else dir = 1 end
+  return ((row - primary) * dir) % M.ROWS + 1
 end
 
 -- knob index 0..15 -> virtual arc, ring (the inverse of the layout above)
-function M.arc_ring(primary, i)
-  return M.arc_for_row(primary, M.row(i) + 1), M.col(i) + 1
+function M.arc_ring(primary, i, dir)
+  return M.arc_for_row(primary, M.row(i) + 1, dir), M.col(i) + 1
+end
+
+-- "+1"/"down" -> 1, "-1"/"up" -> -1: config stores a word, the maps want a number
+function M.dir_value(dir)
+  if dir == -1 or dir == "up" or dir == "Up" or dir == "UP" then return -1 end
+  return 1
 end
 
 M.defaults = {

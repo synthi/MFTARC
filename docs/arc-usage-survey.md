@@ -103,8 +103,9 @@ gives 11 LEDs within 1 level of each other).
   land inside -112..+119 after compression, so not even the gap is involved).
 - **`fit` pays off only for a genuinely narrow window**: eels (53 deg) gains 7x resolution,
   gridofpoints when its `degree` param is small. It is a per-ring, per-script choice; nothing
-  in the survey asks for it by default. Values are params at runtime, so it is a mod-menu
-  option, never hardcoded.
+  in the survey asks for it by default. It lives in the config file (`rings[n].map`, `.fit`),
+  not in the parameter menu: the menu covers what a player changes while playing (rows,
+  colour, brightness, touch), not the geometry of one ring.
 - **`crop` is not needed by any of the 30** (no script draws exactly 270 deg). Keep it as a
   manual option for people who want true angles and accept losing the south wedge.
 - **`seam = north` is cosmetic**: no style in this set distinguishes the loop start/end of a

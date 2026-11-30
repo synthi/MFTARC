@@ -4,12 +4,19 @@
 -- Install: copy this file to ~/dust/code/mft_arc_test/mft_arc_test.lua on the norns,
 -- enable the mod (SYSTEM > MODS > mft_arc), then SELECT this script.
 --
--- What you should see, on every knob:
---   * a MARKER: one LED whose position identifies the knob (knob 1 = 7:30, knob 16 =
---     just before it), so a wrong knob->ring mapping is obvious at a glance;
---   * a BAR: grows clockwise from 12 o'clock as you turn that knob;
---   * press knob 1 of each row (or any knob, see config key_from): the whole row
---     flashes its markers. That is the arc key.
+-- READING THE PANEL. Every knob shows two things, and nothing else:
+--   * a MARKER: one dim LED whose position says WHICH knob it is. Knob of arc 1 ring 1 is
+--     near 7:30 and they follow one per knob all the way round to arc 4 ring 4, just before
+--     it again. Two rings with the same marker = the mapping is wrong.
+--   * a BAR: grows clockwise from 12 o'clock with the value of THAT knob, 0 = nothing,
+--     64 turns = full circle. Turning a knob moves only its own bar: if a neighbour moves,
+--     the delta is landing on the wrong ring.
+-- The marker does not move; the bar does. That is the whole picture, so a bar that "does
+-- different things depending on the position" is exactly right: it is showing the value.
+--
+-- ROWS: arc 1 is on the bottom row by default, arc 2 above it, and so on (both settings live
+-- in PARAMETERS > MOD- MFT ARC: "arc 1 on row" and "next arc goes"). The second screen line
+-- always shows the map in use, so you can check it without leaving the script.
 --
 -- Controls:  ENC 1 = CPU test (render path)   ENC 2 = 10 s memory test (full path)
 --            KEY 2 = markers on/off            KEY 3 = clear
@@ -34,15 +41,33 @@ end
 
 local N_ARCS = 4
 local a = {}          -- a[d] = virtual arc d (vport d)
-local pos = {}        -- pos[knob 1..16] accumulated delta
+local pos = {}        -- pos[slot 1..16] accumulated delta, slot = (arc-1)*4 + ring
 local flash = {}      -- flash[d] = 1 while the row's key is held
 local show_markers = true
-local last = "waiting for the mod..."
+local last = "turn a knob"
 local bench = nil     -- ms/tick string from ENC 1
 local gcrep = nil     -- { samples = {...}, growth = KB, rate = KB/s, flat = bool }
 local busy = false
 
-local function knob(d, r) return (d - 1) * 4 + r end
+local function slot(d, r) return (d - 1) * 4 + r end
+
+-- Which physical row is virtual arc d on? Read from the running mod, so the screen tells the
+-- truth after you change the setting (the script must not carry a second copy of the map).
+local function row_of_arc(d)
+  local st = MFT and MFT.state and MFT.state()
+  local cfg = st and st.cfg
+  if not cfg then return d end
+  local dir = (cfg.row_dir == "up") and -1 or 1
+  return ((cfg.primary_row - 1) + (d - 1) * dir) % 4 + 1
+end
+
+local function rows_text()
+  local st = MFT and MFT.state and MFT.state()
+  local cfg = st and st.cfg
+  local arrow = (cfg and cfg.row_dir == "up") and "up" or "down"
+  return string.format("a1..a4 rows %d %d %d %d %s", row_of_arc(1), row_of_arc(2),
+    row_of_arc(3), row_of_arc(4), arrow)
+end
 
 -- 16 distinct marker positions, spread over the 64 cells of a ring
 local function marker_cell(k) return (k - 1) * 4 + 1 end
@@ -52,7 +77,7 @@ local function paint()
     local p = a[d]
     if p then
       for r = 1, 4 do
-        local k = knob(d, r)
+        local k = slot(d, r)
         -- bar: 0..tau is the full ring, so pos in cells / 64 * tau
         local frac = (pos[k] % 64) / 64
         p:segment(r, 0, frac * 6.283, 15)
@@ -69,15 +94,15 @@ end
 function init()
   for d = 1, N_ARCS do
     a[d] = arc.connect(d)
-    for r = 1, 4 do pos[knob(d, r)] = 0 end
+    for r = 1, 4 do pos[slot(d, r)] = 0 end
   end
   for i = 1, 16 do pos[i] = pos[i] or 0 end
   for d = 1, N_ARCS do
     local p = a[d]
     if p then
       p.delta = function(n, delta)
-        last = string.format("arc %d ring %d  %+d", d, n, delta)
-        pos[knob(d, n)] = pos[knob(d, n)] + delta
+        pos[slot(d, n)] = pos[slot(d, n)] + delta
+        last = string.format("a%d r%d = %d/64", d, n, pos[slot(d, n)] % 64)
         paint()
         redraw()
       end
@@ -91,6 +116,9 @@ function init()
       end
     end
   end
+  print("mft_arc test: markers = which knob, bar = its value (64 = full circle).")
+  print("  press a knob: the whole row's markers light up (that is the arc key).")
+  print("  " .. rows_text() .. "  (change it in PARAMETERS > MOD - MFT ARC)")
   paint()
   redraw()
 end
@@ -221,12 +249,15 @@ function redraw()
   screen.text("mft_arc test")
   screen.level(4)
   screen.move(0, 20)
-  screen.text(MFT and (last or ""):sub(1, 21) or "MOD NOT LOADED")
-  screen.level(15)
-  screen.move(0, 32)
-  screen.text(bench or "enc1: cpu test")
+  screen.text(MFT and rows_text() or "MOD NOT LOADED")
   screen.level(10)
-  screen.move(0, 44)
+  screen.move(0, 30)
+  screen.text(MFT and (last or ""):sub(1, 21) or "")
+  screen.level(15)
+  screen.move(0, 41)
+  screen.text((bench or "enc1: cpu test"):sub(1, 21))
+  screen.level(10)
+  screen.move(0, 51)
   if gcrep then
     screen.text(string.format("gc %+.1f KB/%ds %s", gcrep.growth, #gcrep.samples - 1,
       gcrep.flat and "flat" or "GROWING"))
@@ -234,10 +265,10 @@ function redraw()
     screen.text("enc2: memory 10 s")
   end
   screen.level(4)
-  screen.move(0, 54)
-  screen.text(gcrep and sparkline(gcrep.samples) or "1 sample per second")
+  screen.move(0, 58)
+  screen.text(gcrep and sparkline(gcrep.samples) or "marker=knob  bar=value")
   screen.level(2)
   screen.move(0, 63)
-  screen.text(show_markers and "key2 markers off" or "key2 markers on")
+  screen.text(show_markers and "k2 markers off  k3 clear" or "k2 markers on  k3 clear")
   screen.update()
 end

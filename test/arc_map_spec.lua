@@ -90,6 +90,33 @@ return function()
       end
     end
   end
+  -- direction: the shipped default is arc 1 at the bottom, going up ----------
+  -- rows 1..4 are top to bottom, so "up" is -1
+  t.eq(m.dir_value("up"), -1, "the config word 'up' is -1")
+  t.eq(m.dir_value("down"), 1, "and 'down' is +1")
+  t.eq(m.dir_value(nil), 1, "no direction means down, for the old two-argument calls")
+  t.eq(m.row_for_arc(4, 1, -1), 4, "default: arc 1 on the bottom row")
+  t.eq(m.row_for_arc(4, 2, -1), 3, "arc 2 right above it")
+  t.eq(m.row_for_arc(4, 3, -1), 2, "arc 3 above that")
+  t.eq(m.row_for_arc(4, 4, -1), 1, "arc 4 on the top row, no jump anywhere")
+  for row = 1, 4 do
+    local d = m.arc_for_row(4, row, -1)
+    t.eq(m.row_for_arc(4, d, -1), row, "default: row " .. row .. " round trips")
+  end
+  -- the inverse works in both directions, for every anchor
+  for p = 1, 4 do
+    for _, dir in ipairs({ 1, -1 }) do
+      for row = 1, 4 do
+        local d = m.arc_for_row(p, row, dir)
+        t.eq(m.row_for_arc(p, d, dir), row, "p" .. p .. " dir" .. dir .. ": row " .. row .. " round trips")
+      end
+    end
+  end
+  -- bottom-left knob (index 12) is arc 1 ring 1 with the default rows
+  t.eq(select(1, m.arc_ring(4, 12, -1)), 1, "default: knob 13 is arc 1")
+  t.eq(select(2, m.arc_ring(4, 12, -1)), 1, "default: knob 13 is ring 1")
+  t.eq(select(1, m.arc_ring(4, 0, -1)), 4, "default: knob 1 (top left) is arc 4")
+
 
   -- default ring output config
   local r = m.default_rings()
