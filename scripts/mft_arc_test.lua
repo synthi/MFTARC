@@ -16,9 +16,21 @@
 -- Both tests print to maiden; the numbers that matter are ms per 60 Hz tick and whether
 -- the Lua heap grows while the picture moves.
 
+-- The mod is loaded by norns with require() (lua/core/mods.lua: `require(package_path)`),
+-- so require() here returns THE SAME instance, with its live state. include() would run the
+-- file again and hand back a second, empty module (state() == nil), which would make both
+-- tests silently do nothing. include() stays as a fallback for a copy that is not on
+-- package.path.
 local MFT = nil
-local ok, m = pcall(include, "mft_arc/lib/mod")
-if ok and m then MFT = m end
+do
+  local ok, m = pcall(require, "mft_arc/lib/mod")
+  if ok and type(m) == "table" then
+    MFT = m
+  else
+    local ok2, m2 = pcall(include, "mft_arc/lib/mod")
+    if ok2 and type(m2) == "table" then MFT = m2 end
+  end
+end
 
 local N_ARCS = 4
 local a = {}          -- a[d] = virtual arc d (vport d)

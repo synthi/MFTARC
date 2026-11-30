@@ -63,6 +63,9 @@ return function()
   env.now = function() return clk.now end
   local st = mod.init({ arc = env.arc, midi = env.midi, norns = env.norns,
                         now = env.now, globals = {} })
+  -- norns loads the mod with require() (mods.lua), so the script's require() must find the
+  -- same instance: that is what package.loaded does there.
+  package.loaded["mft_arc/lib/mod"] = mod
   -- one real 60 Hz tick of the mod per script sleep, and the fake's message log dropped:
   -- that recorder does not exist on norns and would be measured as a leak.
   local function on_sleep(d)
@@ -156,5 +159,6 @@ return function()
   s.lines = {}
   env.midi.emit(1, { 0xB3, 80 + 0, 127 }) -- knob 0 = first of row 1 = arc 1
   t.ok(has("KEY arc 1"), "the script saw key arc 1: " .. table.concat(s.lines, " | "))
+  package.loaded["mft_arc/lib/mod"] = nil
   mod.cleanup(st, false)
 end

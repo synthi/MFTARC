@@ -56,11 +56,15 @@ Sin menú todavía (Phase 4), la config se cambia desde maiden. Para cada par, m
 unos segundos con `mft_arc_test` girando un knob lento, y volver atrás:
 
 ```
-m = include("mft_arc/lib/mod"); c = m.state().cfg
+m = require("mft_arc/lib/mod"); c = m.state().cfg
 c.kernel = "cosine"; m.set_config(nil, c)     -- y luego "linear"
 c.tail_deg = 80;     m.set_config(nil, c)     -- cometa; y luego 0
 c.dither = true;     m.set_config(nil, c)     -- y luego false
 ```
+
+`require` y no `include`: norns carga los mods con `require` (`mods.lua`), así que `require`
+devuelve **la misma instancia** con su estado vivo; `include` ejecutaría el fichero otra vez
+y daría un módulo vacío (`state()` = nil), con lo que `set_config` no haría nada.
 
 Para el dither, mejor con contenido real de gradiente: `silos` o `mangl`.
 
@@ -125,7 +129,7 @@ Reactivar el mod lo despierta y repinta.
 
 Opcional, para ver la parada por inactividad del propio mod (por defecto nunca se para):
 ```
-m = include("mft_arc/lib/mod"); c = m.state().cfg
+m = require("mft_arc/lib/mod"); c = m.state().cfg
 c.idle_minutes = 1; m.set_config(nil, c)
 ```
 **Esperado**: un minuto después del último cambio, el keepalive se para (`m.status()` dice
