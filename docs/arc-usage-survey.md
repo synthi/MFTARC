@@ -129,3 +129,57 @@ deliberately: a real `_norns.arc.add()` plus method overrides, which works becau
 We do reuse their two good ideas: the verbatim segment math (`lib/arc_frame.lua`, tested) and
 dirty-tracked buffers (`lib/out_queue.lua`).
 
+## 8. Phase 2: what norns actually does (source, not memory)
+
+Answers to the questions that decide how the mod is built.
+
+**`n` in `delta`/`key` is the ring (encoder) index, 1-based.** `matron/src/weaver.cc:2360`:
+
+```c
+void w_handle_arc_encoder_delta(int id, int n, int delta) {
+    _push_norns_func("arc", "delta");
+    lua_pushinteger(lvm, id + 1); // convert to 1-base
+    lua_pushinteger(lvm, n + 1);  // convert to 1-base
+```
+
+`matron/src/events.cc:254` passes `e->encoder.number` through untouched, and libmonome
+numbers encoders from 0, so Lua sees 1..4. The single button of an arc 2025 arrives as
+`n = 1` because it sits on encoder 0. **Device ids are 1-based in Lua too** (`id + 1`), so
+`Arc.devices` is keyed by small numbers and our 201..204 can never collide.
+
+**Interception happens on the DEVICE, not the vport.** `Arc.connect(n)` returns
+`Arc.vports[n]`, whose `led/all/segment/refresh` are `vport.wrap_method` closures:
+
+```lua
+-- lua/core/vport.lua
+if self.device then return self.device[method](self.device, ...) end
+```
+
+so replacing `dev.led` on the table stored in `Arc.devices[id]` is what a script's
+`a:segment(...)` calls. `Arc:all(val)` means "all rings of this device" (it calls
+`_norns.arc_all_led` with no ring), and `_arc_set_led` converts both the ring and the LED
+index from 1-based itself.
+
+**`_norns.arc.delta(id, n, d)` dispatches twice**: `device.delta(n, d)` and
+`vports[device.port].delta(n, d)`. A script that does `a.delta = f` writes the *vport*
+callback, so the virtual device must have been given a vport (`device.port`), which
+`Arc.update_devices()` assigns by matching `vports[i].name` with `device.name`. If all four
+vports are taken by real arcs, the mod delivers to the vport-level callback itself.
+
+**`Arc.cleanup()` runs on every script change** and does `dev:all(0)` + `dev:refresh()` for
+every device. Our `refresh()` is a no-op (the output is time driven), and a frame that goes
+empty is not sent immediately: `blank_delay` (0.25 s) postpones it, so the next script's
+`init()` cancels the blank instead of the panel flashing black. Tested both ways.
+
+**MIDI input is dispatched per device AND per vport** (`lua/core/midi.lua:461`):
+
+```lua
+if d.event ~= nil then d.event(data) end
+if d.port then if Midi.vports[d.port].event then Midi.vports[d.port].event(data) end end
+```
+
+so claiming `dev.event` does not steal the handler a script sets with `midi.connect(n)`;
+they are both called, device first. There is no global `midi.event` in mainline norns.
+`Midi.cleanup()` nils every `dev.event` on a script change, so the mod re-attaches in `init()`.
+
+

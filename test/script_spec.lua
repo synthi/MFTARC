@@ -1,0 +1,121 @@
+-- test/script_spec.lua -- runs scripts/mft_arc_test.lua against the fake norns, so the
+-- script the user will load is exercised (knob -> delta -> script -> frame -> bytes).
+
+local fake = require("fake_norns")
+local mod = require("mod")
+
+local function screen_stub()
+  local s = { lines = {} }
+  -- norns calls these with a dot (screen.text(...)), so no implicit self
+  s.clear = function() end
+  s.update = function() end
+  s.level = function() end
+  s.move = function() end
+  s.text = function(t) s.lines[#s.lines + 1] = tostring(t) end
+  s.text_right = s.text
+  s.text_center = s.text
+  return s
+end
+
+local function load_script(env)
+  local src = io.open("scripts/mft_arc_test.lua", "r")
+  if not src then return nil, "cannot open scripts/mft_arc_test.lua" end
+  local code = src:read("a")
+  src:close()
+  local scr = screen_stub()
+  local genv = setmetatable({
+    arc = env.arc,
+    screen = scr,
+    include = function(name)
+      if name == "mft_arc/lib/mod" then return mod end
+      error("unexpected include " .. tostring(name))
+    end,
+    redraw = function() end,
+  }, { __index = _G })
+  genv.__index = nil
+  local chunk, err = load(code, "@mft_arc_test.lua", "t", genv)
+  if not chunk then return nil, err end
+  local ok, e = pcall(chunk)
+  if not ok then return nil, e end
+  return genv, scr
+end
+
+local function lit(st, d, r)
+  local n = 0
+  local f = st.slots[d][r].frame
+  for i = 1, 64 do if f[i] > 0 then n = n + 1 end end
+  return n
+end
+
+return function()
+  local env = fake.new()
+  local clk = { now = 0 }
+  env.now = function() return clk.now end
+  local st = mod.init({ arc = env.arc, midi = env.midi, norns = env.norns,
+                        now = env.now, globals = {} })
+  local scr, s = load_script(env)
+  t.ok(scr ~= nil, "script loads")
+  if not scr then
+    t.ok(false, "script did not load: " .. tostring(s))
+    return
+  end
+  t.eq(type(scr.init), "function", "script defines init()")
+  t.eq(type(scr.redraw), "function", "script defines redraw()")
+
+  scr.init()
+  -- 16 markers, 4 per row: every knob is identifiable
+  local markers = 0
+  for d = 1, 4 do
+    for r = 1, 4 do
+      local f = st.slots[d][r].frame
+      local n = 0
+      for i = 1, 64 do if f[i] > 0 then n = n + 1 end end
+      if n >= 1 then markers = markers + 1 end
+    end
+  end
+  t.eq(markers, 16, "init draws a marker on all 16 knobs")
+
+  -- a twist on knob 3 (row 1, ring 4) reaches arc 1 ring 4 and moves only that ring
+  env.midi.norns_add(1, "Midi Fighter Twister")
+  local before_other = lit(st, 1, 1)
+  local deltas = 0
+  for _ = 1, 4 do
+    env.midi.emit(1, { 0xB3, 64 + 3, 65 })
+    deltas = deltas + 1
+  end
+  t.eq(deltas, 4, "four detents emitted")
+  t.eq(lit(st, 1, 1), before_other, "neighbouring ring untouched")
+  -- 4 detents x 8 arc ticks = 32 of 64 cells -> the bar is half a ring (plus the marker)
+  local ring4 = lit(st, 1, 4)
+  t.ok(ring4 >= 32 and ring4 <= 34, "ring 4 shows a bar of ~32 cells + marker (" .. ring4 .. ")")
+
+  -- the mod actually sends the frame
+  local n0 = #env.sent
+  clk.now = clk.now + 1 / 60
+  mod.tick(st)
+  t.ok(#env.sent > n0, "the tick sent something")
+
+  -- key handling and the on-screen text
+  scr.key(2, 1)
+  t.ok(#s.lines > 0, "redraw wrote to the screen")
+  scr.key(3, 1) -- clear
+  local cleared = 0
+  for i = 1, 64 do if st.slots[1][4].frame[i] > 0 then cleared = cleared + 1 end end
+  t.ok(cleared <= 1, "key 3 clears the bars (markers only)") -- marker survives
+
+  local function has(needle)
+    for _, line in ipairs(s.lines) do
+      if line:find(needle, 1, true) then return true end
+    end
+    return false
+  end
+
+  scr.enc(1, 1) -- the timing test must run and print its number
+  t.ok(has("ms/tick"), "bench printed a number on screen: " .. table.concat(s.lines, " | "))
+
+  -- pressing knob 1 of a row reaches the row's arc key (n = 1 by default)
+  s.lines = {}
+  env.midi.emit(1, { 0xB3, 80 + 0, 127 }) -- knob 0 = first of row 1 = arc 1
+  t.ok(has("KEY arc 1"), "the script saw key arc 1: " .. table.concat(s.lines, " | "))
+  mod.cleanup(st, false)
+end

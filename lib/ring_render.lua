@@ -26,6 +26,22 @@ M.default_end_gain = 2
 
 local SEAMS = { south = 180, north = 0 }
 
+-- Kernel for splitting one arc cell between the two neighbouring LEDs.
+-- linear: weight proportional to angular distance (light is conserved, sharp).
+-- cosine: w = 0.5*(1-cos(pi*t)), softer at the cell edges, same total.
+local KERNELS = {
+  linear = function(t) return t end,
+  cosine = function(t) return 0.5 * (1 - math.cos(math.pi * t)) end,
+}
+M.kernel_names = { "linear", "cosine" }
+
+-- Weight that goes to the SECOND of the two LEDs for an interpolation factor t (0..1).
+function M.kernel_weight(t, name)
+  local k = KERNELS[name or "linear"] or KERNELS.linear
+  return k(t)
+end
+
+
 function M.seam_deg(seam)
   if type(seam) == "number" then return seam end
   local d = seam and SEAMS[seam]
@@ -56,6 +72,7 @@ function M.splat(frame, cfg, acc)
   local a_lo, a_hi = angles[1], angles[n]
   local end_gain = cfg.end_gain
   if end_gain == nil then end_gain = M.default_end_gain end
+  local kern = KERNELS[cfg.kernel or "linear"] or KERNELS.linear
   local wedge = 0
 
   for i = 1, M.N_CELLS do
@@ -98,8 +115,9 @@ function M.splat(frame, cfg, acc)
           local span = angles[k + 1] - angles[k]
           local tpos = (phi - angles[k]) / span
           if tpos < 0 then tpos = 0 elseif tpos > 1 then tpos = 1 end
-          acc[k] = acc[k] + light * (1 - tpos)
-          acc[k + 1] = acc[k + 1] + light * tpos
+          local w2 = kern(tpos)
+          acc[k] = acc[k] + light * (1 - w2)
+          acc[k + 1] = acc[k + 1] + light * w2
         end
       end
     end
@@ -117,8 +135,65 @@ function M.splat(frame, cfg, acc)
   return wedge
 end
 
--- Full tick. Returns out[1..11] (levels 0..127) plus out.wedge (0..1) and wedge.
--- cfg adds: gain (1.0), floor/ceiling (levels 0/127), ema (nil or alpha 0..1).
+-- Angular smear of the light field. Lengths are ALWAYS in degrees, never in LED
+-- counts, so the look does not change if the geometry or the LED count changes.
+--   cfg.blur_deg  symmetric widening (gaussian sigma, degrees)
+--   cfg.tail_deg  comet trail behind a moving peak (one sided, degrees)
+--   cfg.comet_dir which way the trail falls: -1 = counter-clockwise (trails a
+--                 clockwise motion), +1 = clockwise. Default -1.
+-- Lights are normalised after the symmetric blur so a uniform ring stays uniform;
+-- the tail is NOT normalised (a deliberate comet, slightly brighter than the dot).
+function M.smear(light, cfg, st)
+  local tail = cfg.tail_deg or 0
+  local sigma = cfg.blur_deg or 0
+  if tail <= 0 and sigma <= 0 then return light end
+  local angles = cfg.led_angles or M.DEFAULT_ANGLES
+  local n = #angles
+  local tmp = st.smear or {}
+  st.smear = tmp
+
+  if tail > 0 then
+    local dir = cfg.comet_dir or -1
+    local tau_deg = tail / 3 -- ~95% of the trail inside tail_deg
+    for k = 1, n do
+      local sum = 0
+      for j = 1, n do
+        local d = (angles[k] - angles[j]) * dir
+        if d >= 0 then sum = sum + light[j] * math.exp(-d / tau_deg) end
+      end
+      tmp[k] = sum
+    end
+    for k = 1, n do light[k] = tmp[k] end
+  end
+
+  if sigma > 0 then
+    local s2 = 2 * sigma * sigma
+    for k = 1, n do
+      local sum, wsum = 0, 0
+      for j = 1, n do
+        local d = angles[j] - angles[k]
+        local w = math.exp(-(d * d) / s2)
+        sum = sum + light[j] * w
+        wsum = wsum + w
+      end
+      tmp[k] = sum / wsum
+    end
+    for k = 1, n do light[k] = tmp[k] end
+  end
+  return light
+end
+
+-- a = 1 - exp(-dt/tau) : independent of the tick rate, unlike a per-tick alpha.
+local function alpha_for(dt, tau_ms)
+  if not tau_ms or tau_ms <= 0 then return nil end
+  return 1 - math.exp(-dt / (tau_ms * 0.001))
+end
+
+-- Full tick. Returns out[1..11] (levels 0..127) plus out.wedge and out.recomputed.
+-- cfg: map/seam/fit/gap_policy/led_angles/end_gain/gamma/kernel (splat)
+--      tail_deg/blur_deg/comet_dir (smear)
+--      floor/ceiling/gain/ema (led_curve)
+--      tau_attack/tau_release (ms) + dt (s), dither (bool)
 function M.render(frame, cfg, st)
   cfg = cfg or {}
   st = st or {}
@@ -126,8 +201,28 @@ function M.render(frame, cfg, st)
   if not acc then acc = {}; st.acc = acc end
   local out = st.out
   if not out then out = {}; st.out = out end
+  local n = #(cfg.led_angles or M.DEFAULT_ANGLES)
+
+  -- A frame identical to the previous one that has finished smoothing needs no work:
+  -- scripts redraw on every encoder turn with the same values more often than not.
+  -- Dithering is excluded: it must keep alternating even when the frame repeats.
+  local last = st.last
+  if not last then last = {}; st.last = last end
+  local same = st.seen == true and st.settled == true and not cfg.dither
+  if same then
+    for i = 1, M.N_CELLS do
+      if (frame[i] or 0) ~= last[i] then same = false; break end
+    end
+  end
+  if same then
+    out.recomputed = false
+    return out, out.wedge
+  end
+  st.seen = true
+  for i = 1, M.N_CELLS do last[i] = frame[i] or 0 end
 
   local wedge = M.splat(frame, cfg, acc)
+  M.smear(acc, cfg, st)
 
   local lopts = st.lopts
   if not lopts then lopts = { shape = "linear" }; st.lopts = lopts end
@@ -135,25 +230,73 @@ function M.render(frame, cfg, st)
   lopts.ceiling = cfg.ceiling or curve.MAX
 
   local gain = cfg.gain or 1.0
+  local prev = st.prev
+  local a_up = alpha_for(cfg.dt or (1 / 60), cfg.tau_attack)
+  local a_dn = alpha_for(cfg.dt or (1 / 60), cfg.tau_release)
   local alpha = cfg.ema
-  local prev
-  if alpha then
-    prev = st.prev
-    if not prev then prev = {}; st.prev = prev end
+  if (a_up or a_dn) and not prev then
+    prev = {}
+    st.prev = prev
+    st.settled = false
   end
 
-  local n = #acc
+  -- legacy per-tick alpha on the OUTPUT LEVEL (kept so old configs and tests work;
+  -- the time based attack/release above is the preferred path)
+  local eprev = nil
+  if not prev and alpha and alpha > 0 then
+    eprev = st.ema_prev
+    if not eprev then eprev = {}; st.ema_prev = eprev end
+  end
+
+  local dith = nil
+  if cfg.dither then
+    dith = st.dither
+    if not dith then dith = {}; st.dither = dith end
+  end
+
+  local settling = false
   for k = 1, n do
-    local lv = curve.level(gain * acc[k], lopts)
+    local target = gain * acc[k]
     if prev then
-      local old = prev[k] or 0
-      lv = math.floor(old + alpha * (lv - old) + 0.5)
-      prev[k] = lv
+      local cur = prev[k]
+      if cur == nil then cur = 0; prev[k] = 0 end
+      local diff = target - cur
+      if diff > 1e-4 or diff < -1e-4 then
+        local a = (diff > 0) and (a_up or 1) or (a_dn or 1)
+        cur = cur + a * diff
+        prev[k] = cur
+        settling = true
+      else
+        cur = target
+        prev[k] = target
+      end
+      target = cur
+    end
+    local lv = curve.level(target, lopts)
+    if eprev then
+      local old = eprev[k] or 0
+      local nl = math.floor(old + alpha * (lv - old) + 0.5)
+      if nl ~= old then settling = true end -- not settled while the ema is still moving
+      eprev[k] = nl
+      lv = nl
+    end
+    if dith then
+      -- temporal error diffusion: the PWM has 80 steps but level 1 is dead, so a
+      -- fractional level is shown by alternating 0 and 2 across ticks
+      local want = curve.level_f(target, lopts)
+      local v = want + (dith[k] or 0)
+      lv = math.floor(v + 0.5)
+      if lv < 0 then lv = 0 elseif lv > curve.MAX then lv = curve.MAX end
+      if lv == 1 then lv = 0 end -- level 1 is physically dark
+      dith[k] = v - lv
+      if dith[k] > 1 then dith[k] = 1 elseif dith[k] < -1 then dith[k] = -1 end
     end
     out[k] = lv
   end
+  st.settled = not settling
   if wedge > 1 then wedge = 1 elseif wedge < 0 then wedge = 0 end
   out.wedge = wedge
+  out.recomputed = true
   return out, wedge
 end
 

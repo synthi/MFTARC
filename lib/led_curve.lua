@@ -44,12 +44,12 @@ function M.perceived(level)
   return d ^ (1 / M.EYE_GAMMA)
 end
 
+-- Shape functions take plain numbers (v, gamma, knee): no table is allocated per call,
+-- which matters because level() runs 11 times per ring per output tick.
 local function shape_linear(v) return v end
-local function shape_gamma(v, o) return v ^ o.gamma end
+local function shape_gamma(v, g) return v ^ g end
 local function shape_sigmoid(v) return v * v * (3 - 2 * v) end
-local function shape_log(v, o)
-  return math.log(1 + o.knee * v) / math.log(1 + o.knee)
-end
+local function shape_log(v, k) return math.log(1 + k * v) / math.log(1 + k) end
 
 local SHAPES = {
   linear = shape_linear,   -- light proportional to v: top end looks compressed
@@ -70,10 +70,10 @@ M.defaults = {
   ceiling = M.MAX,
 }
 
--- v 0..1 (wanted brightness) -> LED level 0..127.
--- v = 0 always returns 0 (off). A non-zero result is never 1: it is raised to
--- FIRST_VISIBLE, because level 1 is physically dark.
-function M.level(v, opts)
+-- v 0..1 (wanted brightness) -> LED level as a FLOAT, 0..127, unrounded and with no
+-- first-visible raise. Only the dither path needs this: it diffuses the fractional part
+-- across ticks so a wanted 1.4 can show as 0,2,2,2,0,2...
+function M.level_f(v, opts)
   opts = opts or M.defaults
   if v ~= v then return 0 end -- NaN
   if v <= 0 then return 0 end
@@ -83,11 +83,25 @@ function M.level(v, opts)
   local hi = opts.ceiling or M.defaults.ceiling
   if lo < 0 then lo = 0 elseif lo > M.MAX then lo = M.MAX end
   if hi < lo then hi = lo elseif hi > M.MAX then hi = M.MAX end
-  local s = f(v, { gamma = opts.gamma or M.defaults.gamma,
-                   knee = opts.knee or M.defaults.knee })
+  local s = f(v, opts.gamma or M.defaults.gamma, opts.knee or M.defaults.knee)
   if s < 0 then s = 0 elseif s > 1 then s = 1 end
-  local lv = math.floor(lo + (hi - lo) * s + 0.5)
-  if lv > 0 and lv < M.FIRST_VISIBLE then lv = M.FIRST_VISIBLE end
+  local lv = lo + (hi - lo) * s
+  if lv > M.MAX then lv = M.MAX end
+  return lv
+end
+
+-- v 0..1 (wanted brightness) -> LED level 0..127.
+-- v = 0 always returns 0 (off). ANY non-zero v returns at least FIRST_VISIBLE: with the
+-- gamma mapping an arc cell at level 1..3 produces ~0.004 of light, which would round to
+-- 0 and vanish. Level 1 is physically dark, so the floor of the whole chain is level 2
+-- (1.25% duty, ~14% perceived) and nothing dimmer is possible.
+function M.level(v, opts)
+  if not v or v ~= v or v <= 0 then return 0 end
+  local lv = math.floor(M.level_f(v, opts) + 0.5)
+  local lo = M.FIRST_VISIBLE
+  local f = opts and opts.floor
+  if f and f > lo then lo = f end
+  if lv < lo then lv = lo end
   if lv > M.MAX then lv = M.MAX end
   return lv
 end
