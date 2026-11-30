@@ -10,6 +10,7 @@ local SPECS = {
   "ring_render_spec",
   "mft_proto_spec",
   "arc_map_spec",
+  "arc_frame_spec",
   "ring_reduce_spec",
   "out_queue_spec",
   "config_spec",

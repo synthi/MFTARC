@@ -1,0 +1,124 @@
+# What arc scripts actually ask for
+
+Survey of the 30 scripts in `arc-scripts.txt`, run on 2026-11-30. Every repo was cloned
+shallow into `/tmp/mft_survey` and every `:led(`, `:segment(`, `:all(`, `:refresh(`,
+`:intensity(` call was extracted with `file:line` (414 unique lines). Nothing here is
+guessed: line numbers are quoted so they can be re-checked.
+
+## 1. The contract (monome docs, authoritative)
+
+- **OSC reference**: "arc — Note that **LED 0 is north**. LED numbers increase clockwise."
+  `/ring/set n x l`, x = 0..63, l = 0..15.
+- **norns Lua reference**: positions are "numbers 1 through 64, **with wrapping**", segments
+  are "radians **with wrapping**", `led(ring, x, val)` takes val 0..15. Arc 2025 has **one key,
+  reported as key 1**; 2012-2019 arcs have no keys at all.
+- **norns study 4b**: `a:led(1,1,15)` lights "the **north-most** LED on the first ring".
+  Same study: `degree = (360/1024)*position`, i.e. 1024 encoder ticks per revolution.
+- **Hardware page**: "each knob is encircled by a sixty-four segment light ring, sixteen-step
+  brightness per LED".
+
+So: arc LED 1 = north = 12 o'clock, clockwise, 64 cells of 5.625 deg, full 360 deg, 16 levels.
+Our Twister ring is 11 LEDs of 27 deg over 270 deg. That is the whole problem: **64 -> 11,
+360 deg -> 270 deg**.
+
+## 2. What `Arc:segment` really is (`lua/core/arc.lua`)
+
+Not "from A to B": an interval overlap per LED, with `% tau` applied to all four arguments,
+and it calls `led()` for **all 64 cells, zeros included**:
+
+```lua
+for i=1, 64 do
+  local sa = tau/64*(i-1); local sb = tau/64*i
+  local o = overlap_segments(from, to, sa, sb)   -- a,b,c,d all % tau
+  m[i] = util.round(o / sl * level)              -- sl = tau/64
+  self:led(ring, i, m[i], rel)
+end
+```
+
+Three consequences scripts depend on:
+
+| case | result | who relies on it |
+|---|---|---|
+| `segment(0, tau, v)` | lights **nothing** (`tau % tau = 0`) | hence `6.283`, `6.283185`, `tau-0.0001`, `tau-.1` everywhere (gemini:291, marcovaldo ring.lua:69, rangl:112, cccccccc:234) |
+| `segment(a, b)` with `b < a` | **long way round** (b wrapped up into [0,tau)) | mangl:771, gemini:264/271, easygrain:72/82, rangl:97 (all inside `if/else`, see below) |
+| a cell covered a fraction f | `round(f*level)` | all the anti-aliased moving dots |
+
+Indices wrap: `led(ring, 0, v)` is LED 64, `led(ring, -1, v)` is LED 63. Used for real:
+`concrete/lib/concrete_arc.lua:142` `a:led(1, -20 - arc_off, 6)`, `:158` `-28`, and
+`ndls/lib/ui/components.lua:721` `(x-1)%64+1 - off`, `mlre/lib/ui_mlre.lua:285` `n - off_viz`.
+
+Because `segment` is **absolute**, two segments on the same ring would erase each other; every
+script that does two calls per ring guards them with `if/else` or `elseif` (mangl:768-772,
+773-783; gemini:254-289). `lib/arc_frame.lua` reproduces all of this exactly.
+
+## 3. Census: 30 repos, 26 really draw on an arc
+
+- **26** call `arc.connect()` and draw with `:led`/`:segment`.
+- **`stwnsh` and `tambla` never call `arc.connect()`** (0 hits). stwnsh is grid-only; tambla
+  drives its arc layer through its own `sky` framework (`tambla/tambla.lua:25 sky.use('io/arc')`,
+  `ArcDialGesture`/`ArcDialSmoother` at `:174-177`) and has no `:led`/`:segment` on arc.
+- `concrete` and `cheat_codes_2` do connect (`concrete/concrete.lua:18`) even though their
+  drawing hides behind a variable name (`concrete/lib/concrete_arc.lua`).
+- **No script calls `:intensity`** and **none calls `:all(v)` with v > 0** (both greps empty).
+
+## 4. Six drawing styles, and where they collide with our 270 deg
+
+| style | what it draws | evidence | needs |
+|---|---|---|---|
+| **A** bar from north | `segment(n, 0, value, lvl)` | fugarc:614,616; cccccccc:231; gemini:252; rangl:112,116; marcovaldo ring.lua:108; arcify:131 (4 scripts) | north stays up, bar starts at the top |
+| **B** whole ring, constant level | `segment(n, 0, 6.28, lvl)` | gemini:291; marcovaldo ring.lua:69 | nothing, any mapping |
+| **C** window / pagination | draws only inside a fixed interval | arcify:112-113 `-pi*25/32 .. pi*26/32` (287 deg); gridofpoints:837 `190..190+degree`; silos:592 `210..210+309`; larc:421 `180..-180`, :472 `270..x-90`; eels `ring_range(42, 42+6w-1)` (53 deg) | those angles must stay where they are |
+| **D** dot / marker per LED | `led(n, x, lvl)`, few LEDs | buoys:2583-2624; clarck:93-100; ribbons:197-233; seeker_ii; orca:494-524; concrete; gridofpoints:838-921; ndls; mlre | position only, no extent |
+| **E** symmetric pair round north | `segment(0.5, 0.5+v)` + `segment(v-0.5, -0.5)` | mangl:769/771; gemini:262/264; easygrain:70/72,80/82; rangl:95/97 | north must be the mirror axis |
+| **F** moving dot with width | `segment(pos*tau, pos*tau+0.2, 15)` | ash/angl:54; mangl:766; cccccccc:242; larc:434; rangl:89; faeng arc_guts:146 (offset by `+math.pi`) | smooth position |
+
+Style A is by far the most common: it is the whole point of `arcify`, the library shared by
+4-big-knobs, compass, cyrene and pedalboard (identical `lib/arcify.lua:112-131`).
+
+## 5. Resolution cost of each mapping (11 LEDs)
+
+An MFT LED spans 27 deg of the Twister ring = 24.5 deg of the usable 270 deg.
+
+| mapping | arc degrees per MFT LED | arc cells per MFT LED | cells lost |
+|---|---|---|---|
+| `compress` (0.75*theta) | 32.7 | 5.8 | **0** |
+| `crop` (true angles) | 24.5 | 4.4 | 25 % (south wedge) |
+| `fit` over a 53 deg window | 4.8 | 0.86 | 0 (but only inside) |
+
+Measured in `ring_render`: one full-bright cell becomes two LEDs at 117 and 10, i.e. a single
+dot is clearly visible and slightly widened. Two cells closer than ~5 arc cells merge.
+
+## 6. Conclusion: one rule covers 25 of 26
+
+- **Default `compress`, `seam = south`, for every style.** Nothing is lost, north stays up
+  (style A bars start at LED 6 = 12 o'clock), style E stays symmetric about LED 6, style F
+  keeps its position, style C keeps its angles (silos' 210..519 and larc's 180..-180 both
+  land inside -112..+119 after compression, so not even the gap is involved).
+- **`fit` pays off only for a genuinely narrow window**: eels (53 deg) gains 7x resolution,
+  gridofpoints when its `degree` param is small. It is a per-ring, per-script choice; nothing
+  in the survey asks for it by default. Values are params at runtime, so it is a mod-menu
+  option, never hardcoded.
+- **`crop` is not needed by any of the 30** (no script draws exactly 270 deg). Keep it as a
+  manual option for people who want true angles and accept losing the south wedge.
+- **`seam = north` is cosmetic**: no style in this set distinguishes the loop start/end of a
+  full circle, because style B is a constant level.
+
+## 7. Prior art, and what we take from it
+
+- **`wangpy/toga`** (`lib/togaarc.lua`, TouchOSC): **copies `Arc:segment`'s overlap math
+  verbatim**, keeps a `new_buffer`/`old_buffer` 4x64 pair and only sends LEDs that changed on
+  `refresh()`. It has 64 OSC LEDs, so it never faces the 11-LED problem. It also does **not**
+  register a device: the script must `include "toga/lib/togaarc"`. Its `led()` has no index
+  wrapping (`if x > cols or y > rows then return end`), so `led(0,...)` would index nil, and
+  `intensity` is not implemented.
+- **`sasha-ilatovskii/oscgard`** (`lib/arc.lua`): a mod, but a *drop-in replacement* module
+  again (`include("oscgard/lib/arc")`, "scripts currently need to be patched"), serialosc-shaped
+  OSC to a TouchOSC-style client, full 64 LEDs.
+
+Both are shadow modules; neither registers a virtual device with norns. Our approach differs
+deliberately: a real `_norns.arc.add()` plus method overrides, which works because
+`vport.wrap_method` dispatches dynamically (`lua/core/vport.lua`:
+`if self.device then self.device[method](self.device, ...) end`), so scripts need no patching.
+We do reuse their two good ideas: the verbatim segment math (`lib/arc_frame.lua`, tested) and
+dirty-tracked buffers (`lib/out_queue.lua`).
+

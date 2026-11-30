@@ -29,6 +29,7 @@ The firmware itself lives in a separate clone of
 ```
 lib/mft_proto.lua     protocol v2: constants, SysEx builders, input decoding
 lib/arc_map.lua       knob index -> virtual arc / ring, delta scaling
+lib/arc_frame.lua     the 64-cell ring buffer with exact norns Arc:segment/led semantics
 lib/ring_render.lua   64 arc cells -> 11 per-LED levels  (patched firmware)
 lib/ring_reduce.lua   64 arc cells -> position + style    (stock firmware)
 lib/led_curve.lua     level <-> light, gamma, floor/ceiling  (docs/led-levels.md)
@@ -37,8 +38,11 @@ lib/config.lua        defaults, sanitation, save/load
 ```
 
 ```bash
-~/.local/bin/lua test/run.lua     # 257 checks
+~/.local/bin/lua test/run.lua     # 298 checks
 ```
+
+What the 30 surveyed arc scripts actually draw, and why one mapping rule covers them:
+`docs/arc-usage-survey.md`.
 
 ## Hardware probes
 
