@@ -68,6 +68,7 @@ local function new_state(opts)
   local g = opts.globals or _G
   local st = {
     globals = g,
+    log = opts.log or (g and g.print) or print,
     arc = opts.arc or g.arc,
     midi = opts.midi or g.midi,
     norns = opts.norns or g._norns,
@@ -77,6 +78,7 @@ local function new_state(opts)
     queue = nil,
     dev = nil,
     native = false,
+    arcs = 0,              -- virtual arcs registered with norns (0 = the script will see none)
     events = 0,
     msgs = 0,
     blank_at = nil,
@@ -206,6 +208,9 @@ function M.attach(st, dev)
   st.dev = dev
   st.active_at = st.now()
   st.keepalive_off = false
+  -- if the arcs could not be registered at start-up (an ordering problem, or an API that
+  -- was not there yet), the arrival of the device is the next natural moment to try again
+  if (st.arcs or 0) == 0 then M.register_arcs(st) end
   M.enter_native(st)
   M.paint(st, true) -- enter + config + first frame, all in this tick
   return true
@@ -243,37 +248,110 @@ end
 
 function M.register_arcs(st)
   local Arc, norns = st.arc, st.norns
-  if not Arc or not norns or not norns.arc or not norns.arc.add then return 0 end
+  if not Arc or type(Arc.devices) ~= "table" then return 0, 0 end
+  local add = norns and norns.arc and norns.arc.add
   local base = (st.cfg and st.cfg.arc_id_base) or cfgmod.defaults.arc_id_base
   local n = 0
   for d = 1, amap.ROWS do
     local id = base + d
     local dev = Arc.devices[id]
-    if not dev then
-      -- ids 200+r: real arcs get small ids from matron (dev->id + 1), so no collision
-      pcall(norns.arc.add, id, M.VIRTUAL_SERIAL, M.NAME .. " " .. d, nil)
+    if not dev and add then
+      -- norns' own registration path (lua/core/arc.lua:206): it builds the device table,
+      -- puts it in Arc.devices and refreshes the vports. Real arcs get small ids from
+      -- matron (dev->id + 1), so ids 201-204 cannot collide with one.
+      pcall(add, id, M.VIRTUAL_SERIAL, M.NAME .. " " .. d, nil)
       dev = Arc.devices[id]
     end
     if dev then
-      if not dev.mft_arc then decorate(st, dev, d) end
+      -- always: after a restart the closures must point at the NEW state's frames, or the
+      -- script draws into frames nobody sends (the device table survives a re-init)
+      decorate(st, dev, d)
       n = n + 1
     end
   end
+  st.arcs = n
+  return n, M.claim_vports(st)
+end
+
+local function our_ids(st)
+  local base = (st.cfg and st.cfg.arc_id_base) or cfgmod.defaults.arc_id_base
+  return base, function(d) return base + d end
+end
+
+local function vlist(st)
+  local Arc = st.arc
+  local v = Arc and Arc.vports
+  if type(v) ~= "table" then return nil end
+  return v, #v
+end
+
+-- Registering a device is NOT enough to make a script hear it. norns wires device <-> vport
+-- by NAME (lua/core/arc.lua:190 Arc.update_devices: `device.name == Arc.vports[i].name`) and
+-- a fresh vport is called "none", so without a name match device.port stays nil and
+-- _norns.arc.delta() never reaches vports[port].delta: arc.connect(n) hands the script a
+-- vport with no device behind it and every turn is dropped in silence. On a real arc the
+-- player does this match by hand in DEVICES > ARC; here it is done for them, on FREE vports
+-- only, so an arc they assigned keeps its port and the virtual ones take what is left.
+function M.claim_vports(st)
+  local Arc = st.arc
+  local v, nv = vlist(st)
+  if not v then return 0 end
+  local _, id = our_ids(st)
+  local n = 0
+  for d = 1, amap.ROWS do
+    local dev = Arc.devices[id(d)]
+    if dev and dev.name then
+      local wired = nil
+      for k = 1, nv do
+        if v[k].name == dev.name then wired = k end
+      end
+      if not wired then
+        for k = 1, nv do
+          if v[k].name == "none" then v[k].name = dev.name; wired = k; break end
+        end
+      end
+      if wired then n = n + 1 end
+    end
+  end
+  if Arc.update_devices then Arc.update_devices() end
+  return n
+end
+
+function M.release_vports(st)
+  local Arc = st.arc
+  local v, nv = vlist(st)
+  if not v then return 0 end
+  local _, id = our_ids(st)
+  local n = 0
+  for d = 1, amap.ROWS do
+    local dev = Arc.devices[id(d)]
+    if dev and dev.name then
+      for k = 1, nv do
+        if v[k].name == dev.name then v[k].name = "none"; n = n + 1 end
+      end
+    end
+  end
+  if Arc.update_devices then Arc.update_devices() end
   return n
 end
 
 function M.unregister_arcs(st)
   local Arc, norns = st.arc, st.norns
-  if not Arc or not norns or not norns.arc or not norns.arc.remove then return false end
-  local base = (st.cfg and st.cfg.arc_id_base) or cfgmod.defaults.arc_id_base
+  if not Arc or type(Arc.devices) ~= "table" then return false end
+  local rm = norns and norns.arc and norns.arc.remove
+  local _, id = our_ids(st)
+  M.release_vports(st) -- frees the vport names, and clears device.port with them
   for d = 1, amap.ROWS do
-    local id = base + d
-    if Arc.devices[id] then
-      -- _norns.arc.remove() indexes Arc.vports[g.port] without checking port ~= nil
-      pcall(norns.arc.remove, id)
-      Arc.devices[id] = nil
+    if Arc.devices[id(d)] then
+      if rm then
+        -- _norns.arc.remove() indexes Arc.vports[g.port] without checking port ~= nil
+        pcall(rm, id(d))
+      end
+      Arc.devices[id(d)] = nil
     end
   end
+  st.arcs = 0
+  if Arc.update_devices then Arc.update_devices() end
   return true
 end
 
@@ -478,16 +556,18 @@ function M.is_mft(st, dev)
 end
 
 function M.on_midi_add(st, dev)
-  if st.dev == dev then return true end
+  -- dev.event == st.handler is the test: after a script change norns' midi.cleanup() nils
+  -- dev.event (lua/core/midi.lua:204) and we have to claim it again, even for the device we
+  -- already know.
+  if st.dev == dev and dev.event == st.handler then return true end
   if not M.is_mft(st, dev) then return false end
   local prev = dev.event
-  if st.handler == nil or prev ~= st.handler then
-    st.handler = function(data)
-      M.on_midi_event(st, data)
-      if prev then prev(data) end
-    end
-    dev.event = st.handler
+  if prev == st.handler then prev = nil end
+  st.handler = function(data)
+    M.on_midi_event(st, data)
+    if prev then prev(data) end
   end
+  dev.event = st.handler
   M.attach(st, dev)
   return true
 end
@@ -501,6 +581,9 @@ end
 function M.install_hooks(st)
   local midi = st.midi
   if not midi then return false end
+  -- norns replaces midi.add/remove with no-ops on every script change (midi.cleanup), so
+  -- "hooked" has to mean "our functions are the ones installed right now"
+  if st.hooked and (midi.add ~= st.my_add or midi.remove ~= st.my_rem) then st.hooked = false end
   if not st.hooked then
     local prev_add = midi.add
     st.prev_add = prev_add
@@ -557,18 +640,62 @@ function M.stop_tick(st)
   return true
 end
 
+-- A script change takes everything down (lua/core/script.lua): clock.cleanup() kills the
+-- tick coroutine (:77), midi.cleanup() nils dev.event on every device AND replaces
+-- midi.add/remove with no-ops (:69), and Arc.cleanup() zeroes the frames of our devices.
+-- Without re-arming, the mod works for exactly one script and then goes deaf and blind —
+-- silently, which is the worst possible failure. The core has hooks for this
+-- (lua/core/hook.lua: script_post_init runs after the new script's init), so the mod
+-- re-registers, re-claims the device and restarts its clock. Frames are NOT reset: whatever
+-- the new script drew in init() is already in them, and the blank path in paint() handles
+-- the "new script draws nothing" case.
+function M.rearm(st)
+  st = st or S
+  if not st then return false end
+  st.tick_id = nil     -- the coroutine is gone; cancelling a dead id can error
+  M.register_arcs(st)  -- devices survive; a vport may have been released meanwhile
+  st.hooked = false
+  M.install_hooks(st)  -- re-hooks midi.add/remove and re-claims dev.event
+  M.start_tick(st)
+  st.active_at = st.now()
+  return true
+end
+
+-- hook.script_post_init:register() is idempotent (the hook table is keyed by name), so
+-- registering again after a re-init just replaces the same entry.
+local function install_lifecycle_hook(st)
+  local g = st.globals
+  local ok, h = pcall(require, "core/hook")
+  if not ok or type(h) ~= "table" then h = g and g.hook end
+  local post = h and h.script_post_init
+  if not (post and post.register) then return false end
+  post:register(M.NAME, function()
+    if S then M.rearm(S) end
+  end)
+  return true
+end
+
+-- Where the mod keeps its own settings: dust/data/mft_arc/. NOT norns.state.data, which is
+-- the running script's folder and changes with every script (the mod would then write its
+-- config into whatever patch happened to be loaded at boot).
+local function config_dir(st)
+  local g = st.globals
+  local base = g and g._path and g._path.data
+  if type(base) == "string" and base ~= "" then
+    if base:sub(-1) ~= "/" then base = base .. "/" end
+    return base .. M.NAME .. "/"
+  end
+  local ns = g and g.norns and g.norns.state
+  if ns and ns.data then return ns.data end
+  return nil
+end
+
 -- opts (all optional): globals, arc, midi, norns, now, path (directory)
 function M.init(opts)
   opts = opts or {}
   if S then M.cleanup(S, true) end
   local st = new_state(opts)
-  local dir = opts.path
-  if not dir then
-    local g = st.globals
-    if g and g.norns and g.norns.state and g.norns.state.data then
-      dir = g.norns.state.data
-    end
-  end
+  local dir = opts.path or config_dir(st)
   local cfg
   if dir then
     cfg = cfgmod.load(cfgmod.path(dir))
@@ -583,9 +710,18 @@ function M.init(opts)
   st.blank_at = st.now() + cfg.blank_delay
   st.active_at = st.now()
   S = st
-  M.register_arcs(st)
+  local n, wired = M.register_arcs(st)
   M.install_hooks(st)
   M.start_tick(st)
+  install_lifecycle_hook(st)
+  -- visible in maiden: with a silent failure the only symptom is "no arcs at all", which is
+  -- indistinguishable from the mod not being loaded
+  if n == 0 then
+    st.log("mft_arc: WARNING no virtual arcs: _norns.arc.add/tabutil is missing")
+  else
+    st.log(string.format("mft_arc: %d virtual arcs, %d wired to vports%s", n, wired,
+      (wired < n) and " (real arcs keep the rest)" or ""))
+  end
   return st
 end
 
@@ -622,11 +758,43 @@ function M.state() return S end
 function M.status(st)
   st = st or S
   if not st then return "mft_arc: not initialised" end
-  return string.format("mft_arc: %s | native=%s | %d events | %d msgs | %d rings pending%s%s",
-    st.dev and st.dev.name or "no device", tostring(st.native), st.events, st.msgs,
+  -- how many of our devices norns actually wired to a vport: this is the number a script
+  -- can reach with arc.connect(), and the first thing to check when "nothing happens"
+  local wired = 0
+  local Arc = st.arc
+  if Arc and Arc.devices then
+    local _, id = our_ids(st)
+    for d = 1, amap.ROWS do
+      local dev = Arc.devices[id(d)]
+      if dev and dev.port then wired = wired + 1 end
+    end
+  end
+  return string.format(
+    "mft_arc: %s | native=%s | arcs=%d/%d | %d events | %d msgs | %d rings pending%s%s",
+    st.dev and st.dev.name or "no device", tostring(st.native), wired, st.arcs or 0,
+    st.events, st.msgs,
     st.queue and st.queue:pending() or 0,
     st.cfg and st.cfg.out_mode == "position" and " (stock firmware)" or "",
     st.keepalive_off and " | keepalive idle-off" or "")
+end
+
+-- norns loads a mod with require() and NOTHING else (lua/core/mods.lua:56-63: no mod.init()
+-- is ever called for us), so a mod that only defines functions does nothing at boot: no arcs
+-- in DEVICES, no device claimed, no ticks. That is exactly the failure a script that calls
+-- init() by hand would hide. Start here, once, when the norns globals are present; init()
+-- stays public so a script can restart it (it cleans up the previous state and keeps the
+-- virtual arcs registered).
+local function can_autostart()
+  local g = _G
+  return S == nil
+    and type(g) == "table"
+    and type(g.arc) == "table" and type(g.midi) == "table"
+    and type(g._norns) == "table" and g.norns ~= nil
+end
+
+if can_autostart() then
+  local ok, err = pcall(M.init)
+  if not ok then print("mft_arc: init failed: " .. tostring(err)) end
 end
 
 return M

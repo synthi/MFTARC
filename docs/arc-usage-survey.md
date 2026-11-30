@@ -180,6 +180,40 @@ if d.port then if Midi.vports[d.port].event then Midi.vports[d.port].event(data)
 
 so claiming `dev.event` does not steal the handler a script sets with `midi.connect(n)`;
 they are both called, device first. There is no global `midi.event` in mainline norns.
-`Midi.cleanup()` nils every `dev.event` on a script change, so the mod re-attaches in `init()`.
+
+## 9. Registration, vports and the script lifecycle (measured on grey-area, norns 260102)
+
+Four things that the first hardware run got wrong, all of them readable in the source:
+
+1. **`_norns.arc.add(id, serial, name, dev)`** is the registration entry point
+   (`lua/core/arc.lua:206`). It builds the device, stores it in `Arc.devices[id]`,
+   refreshes the vports and calls the user callback `Arc.add(dev)`. There is no `norns.arc`
+   table; `Arc.connect(n)` returns `vports[n]`, not a device.
+
+2. **A registered device is not a usable arc.** `Arc.update_devices()` (`:184`) links a
+   device to a vport only when `device.name == Arc.vports[i].name`, and a fresh vport is
+   called `"none"`. Until a name matches, `device.port` is nil and `_norns.arc.delta()`
+   (`:227`) sends the turn to nobody: `arc.connect(n)` hands the script a vport with no
+   device behind it. On a real arc the player does that match in `SYSTEM > DEVICES > ARC`
+   (`lua/core/menu/devices.lua:48`); for a virtual arc the mod does it itself, on free
+   vports only, so a real arc keeps the port it was given.
+
+3. **norns never calls a mod's `init()`.** `Mods.load` (`lua/core/mods.lua:56-63`) does
+   `require(package_path)` and nothing else, so a mod that only defines functions does
+   nothing at boot: no arcs in DEVICES, no claimed device, no ticks. This is invisible if
+   the mod's own test script calls `init()` by hand, which is exactly how it went unnoticed.
+
+4. **A script change unloads the mod's world.** `Script.clear` (`lua/core/script.lua`)
+   calls `arc.cleanup()` (`:68`, zeroes the frames through the device methods and drops the
+   vport handlers), `midi.cleanup()` (`:69`, nils `dev.event` on every device and replaces
+   `midi.add/remove` with no-ops) and `clock.cleanup()` (`:77`, kills every coroutine,
+   including a mod's tick). The core does offer hooks for mods (`lua/core/hook.lua`:
+   `script_pre_init`, `script_post_init`, `script_post_cleanup`, `system_post_startup`,
+   `system_pre_shutdown`), and `script_post_init` fires after the new script's `init()`,
+   which is the only correct place to re-register, re-claim and restart the clock.
+
+Everything above is now asserted in `test/` against a fake that reproduces it, including the
+two `cleanup()` functions with their real side effects.
+
 
 

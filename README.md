@@ -71,11 +71,28 @@ Mods are loaded once at startup (`lua/core/startup.lua:125`), so a fresh copy ne
 restart (`SYSTEM > RESTART`), then `SYSTEM > MODS` shows `mft_arc` and it loads with its
 name in `dust/data/system.mods`.
 
+Nothing else is needed to switch it on. norns never calls a mod's `init()`
+(`lua/core/mods.lua:60` only does `require`), so the module starts itself when it is loaded,
+registers its four virtual arcs with `_norns.arc.add` and — because norns only links a device
+to a vport when the vport carries the same name — names the free vports after them, so
+`arc.connect(1..4)` works without touching `DEVICES > ARC`. A real arc assigned there keeps
+its vport. In maiden you should see:
+
+```
+loading mod: mft_arc (mft_arc/lib/mod)
+mft_arc: 4 virtual arcs, 4 wired to vports
+```
+
+and `MFT_ARC 1..4` in `SYSTEM > DEVICES > ARC`. A script change tears the Lua side down
+(`script.lua` kills the clock, `midi.cleanup()` nils every `dev.event`), so the mod re-arms
+from `hook.script_post_init` and stays wired across script changes.
+
 Enable it in SYSTEM > MODS, then run `mft_arc_test`. Turn any knob: a marker identifies the
 knob and a bar follows it; press the leftmost knob of a row to see the arc key. ENC 1 prints
 the CPU cost of the output stage, ENC 2 measures the live heap over 10 s of drawing.
 
-The hardware checklist, with what to report on each step: `docs/TEST-PLAN.md`.
+The hardware checklist, with what to report on each step: `docs/TEST-PLAN.md` (step 0 is
+"is the mod alive at all", with the failure modes listed).
 
 
 

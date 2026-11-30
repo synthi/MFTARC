@@ -62,7 +62,7 @@ return function()
   local clk = { now = 0 }
   env.now = function() return clk.now end
   local st = mod.init({ arc = env.arc, midi = env.midi, norns = env.norns,
-                        now = env.now, globals = {} })
+                        now = env.now, globals = {}, log = function() end })
   -- norns loads the mod with require() (mods.lua), so the script's require() must find the
   -- same instance: that is what package.loaded does there.
   package.loaded["mft_arc/lib/mod"] = mod

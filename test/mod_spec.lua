@@ -15,7 +15,7 @@ end
 
 local function init(env, over)
   local opts = { arc = env.arc, midi = env.midi, norns = env.norns, now = env.now,
-                 globals = {} }
+                 globals = {}, log = function() end }
   for k, v in pairs(over or {}) do opts[k] = v end
   return mod.init(opts)
 end
@@ -70,9 +70,15 @@ return function()
   -- a real arc keeps its vport --------------------------------------------
   do
     local env = new_env()
-    env.norns.arc.add(1, "m1000001", "arc", 0) -- real arc first, takes vport 1
+    -- the real flow, twice over: matron registers the arc, then the player assigns it to a
+    -- port in SYSTEM > DEVICES > ARC, which is what writes the vport's name (the menu does
+    -- `dev_type.vports[i].name = name` + update_devices, lua/core/menu/devices.lua)
+    env.norns.arc.add(1, "m1000001", "arc", 0)
     local real = env.arc.devices[1]
-    t.eq(env.arc.vports[1].device, real, "real arc on vport 1")
+    t.eq(env.arc.vports[1].device, nil, "registering alone wires nothing (names do not match)")
+    env.arc.vports[1].name = real.name
+    env.arc.update_devices()
+    t.eq(env.arc.vports[1].device, real, "real arc on vport 1 after the assignment")
     local st = init(env)
     t.eq(env.arc.devices[201].port, 2, "virtual 1 goes to vport 2, no collision")
     t.eq(env.arc.devices[202].port, 3, "virtual 2 to vport 3")
@@ -87,6 +93,48 @@ return function()
     t.eq(got, nil, "the script on vport 2 does not hear virtual arc 4")
     mod.cleanup(st, true)
     t.ok(env.arc.devices[1] == real, "real arc untouched by cleanup")
+  end
+
+  -- wiring the vports is what makes arc.connect() work ---------------------
+  do
+    local env = new_env()
+    local st = init(env)
+    -- before the fix, registering the devices left every vport called "none": the script
+    -- got a vport with no device, device.port stayed nil, and _norns.arc.delta() dropped
+    -- everything. This is the assertion that would have caught the silent no-op on hardware.
+    for d = 1, 4 do
+      local dev = env.arc.devices[200 + d]
+      t.eq(env.arc.vports[d].name, dev.name, "vport " .. d .. " carries the device name")
+      t.eq(env.arc.vports[d].device, dev, "vport " .. d .. " is usable by arc.connect")
+      t.eq(dev.port, d, "device " .. d .. " knows its port (needed by _norns.arc.delta)")
+    end
+    local heard = {}
+    for k = 1, 4 do
+      env.arc.vports[k].delta = function(n, d) heard[#heard + 1] = k .. ":" .. n .. ":" .. d end
+    end
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    env.midi.emit(1, { 0xB3, 64 + 5, 65 }) -- CC 69 = knob 6 = row 2, ring 2, +1 detent
+    t.eq(#heard, 1, "exactly one vport hears the turn")
+    t.eq(heard[1], "2:2:8", "knob 6 lands on vport 2, ring 2, one detent = 8 arc ticks")
+    -- releasing gives the ports back, and nothing keeps pointing at a dead device
+    mod.cleanup(st, false)
+    for k = 1, 4 do
+      t.eq(env.arc.vports[k].name, "none", "vport " .. k .. " released")
+      t.eq(env.arc.vports[k].device, nil, "vport " .. k .. " empty")
+    end
+    t.eq(env.arc.devices[201], nil, "virtual arcs unregistered")
+  end
+
+  -- a norns without the arc API must not take the mod down ------------------
+  do
+    local env = new_env()
+    env.norns = {} -- no _norns.arc at all
+    local st
+    local ok, err = pcall(function() st = init(env) end)
+    t.ok(ok, "init survives a norns with no arc API" .. (ok and "" or (": " .. tostring(err))))
+    t.eq(st and st.arcs, 0, "no arcs registered, nothing invented")
+    t.ok(mod.status(st):find("arcs=0/0", 1, true) ~= nil, "status says so")
+    mod.cleanup(st, false)
   end
 
   -- drawing goes into the frame -------------------------------------------
@@ -420,6 +468,117 @@ return function()
     mod.tick(st)
     t.ok(#env.sent > n3, "idle_minutes = 0 keeps it alive forever")
     mod.cleanup(st, true)
+  end
+
+  -- a script change: norns tears everything down, the mod must re-arm ----------
+  -- lua/core/script.lua: clock.cleanup() kills the tick (:77), midi.cleanup() nils
+  -- dev.event and replaces midi.add/remove (:69), arc.cleanup() zeroes the frames (:68).
+  -- hook.script_post_init then fires; that is the mod's only chance to come back.
+  do
+    local env = new_env()
+    local clk = { runs = 0, cancelled = 0 }
+    clk.run = function(f) clk.runs = clk.runs + 1; return 100 + clk.runs, f end
+    clk.cancel = function(id) clk.cancelled = clk.cancelled + 1 end
+    clk.sleep = function() end
+    local st = init(env, { globals = { clock = clk } })
+    t.eq(clk.runs, 1, "the tick coroutine starts on init")
+    local dev = env.midi.norns_add(1, "Midi Fighter Twister")
+    t.ok(dev.event ~= nil, "device claimed")
+    local heard = {}
+    env.arc.vports[1].delta = function(n, d) heard[#heard + 1] = n .. ":" .. d end
+
+    env.arc.cleanup()  -- script.lua:68
+    env.midi.cleanup() -- script.lua:69
+    t.eq(dev.event, nil, "norns nilled dev.event")
+    t.ok(env.midi.add ~= st.my_add, "and replaced midi.add")
+    env.arc.vports[1].delta = function(n, d) heard[#heard + 1] = n .. ":" .. d end
+
+    mod.rearm(st) -- what the script_post_init hook does
+    t.ok(dev.event ~= nil, "dev.event claimed again")
+    t.ok(env.midi.add == st.my_add, "midi.add hooked again")
+    t.eq(clk.runs, 2, "the tick coroutine was restarted")
+    t.ok(env.arc.vports[1].device == env.arc.devices[201], "the vport wiring survived")
+    env.midi.emit(1, { 0xB3, 64, 65 })
+    t.eq(#heard, 1, "and a turn reaches the script again")
+    t.eq(heard[1], "1:8", "knob 1, ring 1, one detent")
+    mod.cleanup(st, false)
+  end
+
+  -- the core's mod hook is what calls rearm, and it is used when present ------
+  do
+    local env = new_env()
+    local reg = {}
+    local fakehook = { script_post_init = {
+      register = function(self, name, fn) reg[name] = fn end } }
+    local st = init(env, { globals = { hook = fakehook } })
+    t.eq(type(reg.mft_arc), "function", "registered as mft_arc in script_post_init")
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    env.arc.cleanup()
+    env.midi.cleanup()
+    reg.mft_arc() -- norns calls this at the end of Script.init
+    t.ok(env.midi.add == st.my_add, "the hook re-arms the mod")
+    t.ok(env.midi.devices[1].event == st.handler, "and re-claims the device")
+    mod.cleanup(st, false)
+  end
+
+  -- a script that calls init() itself must not leave the old state drawing ------
+  do
+    local env = new_env()
+    local st1 = init(env)
+    local a = env.arc.vports[1]
+    local st2 = init(env) -- this is what scripts/mft_arc_test.lua does in its init()
+    t.ok(st1 ~= st2, "a second state was built")
+    t.eq(env.arc.devices[201].port, 1, "the device was re-registered on its vport")
+    a:segment(1, 0, math.pi, 15)
+    t.eq(lit(st2, 1, 1), 32, "the segment lands in the NEW state's frames")
+    t.eq(lit(st1, 1, 1), 0, "and not in the dead one")
+    mod.cleanup(st2, false)
+  end
+
+  -- nothing calls mod.init() for us: the module must start itself ----------
+  -- norns loads a mod with require() only (lua/core/mods.lua:56-63), so a mod that only
+  -- defines functions does nothing at boot: no arcs, no claimed device. On hardware that
+  -- showed up as "the mod is loaded but nothing happens", which is why this is tested by
+  -- loading the source into a sandbox that looks like a running norns.
+  do
+    local src = io.open("lib/mod.lua", "r")
+    t.ok(src ~= nil, "lib/mod.lua readable")
+    local code = src:read("a")
+    src:close()
+
+    local function fresh(withmidi)
+      local env = new_env()
+      local said = {}
+      local sb = setmetatable({
+        require = require, package = package, pcall = pcall,
+        os = os, string = string, table = table, math = math, ipairs = ipairs,
+        pairs = pairs, type = type, tostring = tostring, error = error, select = select,
+        -- what startup.lua has set up before the mods are loaded
+        arc = env.arc,
+        midi = withmidi and env.midi or nil,
+        _norns = env.norns,
+        norns = { state = { data = "/nonexistent/" } },
+        _path = { code = "", data = "/nonexistent/data/" },
+        print = function(s) said[#said + 1] = tostring(s) end,
+      }, { __index = _G })
+      sb._G = sb -- inside the chunk `_G` must be the sandbox, as `_G` is on the norns
+      local chunk = assert(load(code, "@lib/mod.lua", "t", sb))
+      local m = chunk()
+      return m, env, said
+    end
+
+    local m, env, said = fresh(true)
+    t.ok(m.state() ~= nil, "loaded with norns' globals present, the mod starts itself")
+    t.eq(m.state().arcs, 4, "and registers its four virtual arcs, unasked")
+    for d = 1, 4 do
+      t.eq(env.arc.vports[d].device, env.arc.devices[200 + d], "vport " .. d .. " wired on load")
+    end
+    t.ok(#said >= 1 and said[1]:find("4 virtual arcs", 1, true) ~= nil,
+      "and says so in maiden: " .. tostring(said[1]))
+
+    local m2, env2 = fresh(false)
+    t.ok(m2.state() == nil, "a norns without midi (host tests, a script) is left alone")
+    t.eq(next(env2.arc.devices), nil, "nothing registered behind its back")
   end
 end
 

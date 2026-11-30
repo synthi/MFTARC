@@ -24,9 +24,45 @@ esperado y la línea que hay que reportar. Si algo falla, lo primero es `m.statu
    encoder 3 a la derecha para habilitarlo (eso solo escribe la lista: el load es al arrancar).
 4. Comprobar que se copió entero, desde una terminal:
    ```
-   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 662 passed, 0 failed
+   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 716 passed, 0 failed
    ```
    (cualquier `lua` 5.3 vale; si no hay, basta con ver que existe `lib/mod.lua`).
+
+---
+
+## 0. Que el mod está vivo (antes de mirar los anillos)
+
+Con el mod cargado, maiden tiene que decir, sin que ningún script lo pida:
+
+```
+loading mod: mft_arc (mft_arc/lib/mod)
+mft_arc: 4 virtual arcs, 4 wired to vports
+```
+
+Y en `SYSTEM > DEVICES > ARC` aparecen **`MFT_ARC 1`..`MFT_ARC 4`** (son los cuatro arcos de
+mentira; se asignan solos a los vports libres, por eso no hay que hacer nada ahí, y un arc de
+verdad conserva su vport si ya estaba asignado).
+
+Si en lugar de eso no hay nada de nada:
+
+| síntoma | qué significa |
+| --- | --- |
+| no sale la línea `loading mod: mft_arc` | el mod no está cargado: falta el reinicio, o `SYSTEM > MODS` tiene `MFT_ARC` en `-` |
+| `mft_arc: WARNING no virtual arcs` | norns sin `_norns.arc.add` (o el mod cargado antes que el core) |
+| sale `4 virtual arcs ... 0 wired` | los cuatro vports los ocupan arcs reales: desconéctalos o cambia `arc_id_base` |
+| no sale `MFT_ARC` en DEVICES > ARC | el mod cargó por otra copia del repo: mira quién escribe la línea de arriba |
+| el MFT sigue en su banco, `arcs=4/4` | el device no coincide: `m.status()` dice `no device` o un nombre que no tiene "twister" |
+
+`m.status()` (en maiden) resume todo en una línea:
+`mft_arc: Midi Fighter Twister | native=true | arcs=4/4 | 0 events | 7 msgs | 0 rings pending`.
+`arcs=wired/registered` es el número que importa: **si el segundo no es 4, no hay arcos; si el
+primero no es 4, ningún script puede alcanzarlos**.
+
+Un cambio de script desconecta medio norns (`script.lua` mata el clock y anula `dev.event` en
+todos los devices), así que el mod se re-arma desde `hook.script_post_init`; la prueba es que
+`MFT_ARC` sigue en DEVICES > ARC y `m.status()` sigue diciendo `arcs=4/4` después de cambiar
+de script dos o tres veces.
+
 
 ---
 

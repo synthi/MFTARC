@@ -39,26 +39,37 @@ function fake.new()
   end
 
   local function arc_new(id, serial, name, dev)
-    local device = { id = id, serial = serial, name = name .. " " .. serial, dev = dev,
-                     delta = nil, key = nil, remove = nil, port = nil }
-    local taken = false
-    for i = 1, 4 do
-      if arc.vports[i].name == device.name then taken = true end
-    end
-    if not taken then
-      for i = 1, 4 do
-        if arc.vports[i].name == "none" then
-          arc.vports[i].name = device.name
-          break
-        end
-      end
-    end
-    return device
+    -- faithful to lua/core/arc.lua: Arc.new does NOT touch the vports. update_devices()
+    -- only links a device to a vport whose .name already equals the device name, and a
+    -- fresh vport is called "none", so a registered device with no assignment has
+    -- device.port == nil and _norns.arc.delta() drops its input. (An earlier version of
+    -- this fake assigned a free vport here, which made the host tests pass while on the
+    -- norns nothing was ever wired.)
+    return { id = id, serial = serial, name = name .. " " .. serial, dev = dev,
+             delta = nil, key = nil, remove = nil, port = nil }
   end
 
   arc.add = function(dev) end
   arc.remove = function(dev) end
   function arc.connect(n) return arc.vports[n or 1] end
+
+  -- lua/core/arc.lua:163, called by script.lua:68 on every script change. It zeroes the
+  -- frames THROUGH the device methods (which is how it reaches our decorated device) and
+  -- drops the vport handlers.
+  function arc.cleanup()
+    for i = 1, 4 do
+      arc.vports[i].delta = nil
+      arc.vports[i].key = nil
+    end
+    for _, dev in pairs(arc.devices) do
+      if dev.all then dev:all(0) end
+      if dev.refresh then dev:refresh() end
+      dev.delta = nil
+      dev.key = nil
+    end
+    arc.add = function(dev) end
+    arc.remove = function(dev) end
+  end
 
   local norns_arc = {}
   function norns_arc.add(id, serial, name, dev)
@@ -132,6 +143,16 @@ function fake.new()
       if d.remove then d.remove() end
     end
     midi.devices[id] = nil
+  end
+
+  -- lua/core/midi.lua:198, called by script.lua:69 on every script change. The part that
+  -- matters here: dev.event is nilled on every device and the add/remove callbacks are
+  -- replaced with no-ops, which is what makes a mod go deaf after the first script change.
+  function midi.cleanup()
+    for i = 1, 16 do midi.vports[i].event = nil end
+    for _, dev in pairs(midi.devices) do dev.event = nil end
+    midi.add = function(dev) end
+    midi.remove = function(dev) end
   end
 
   function midi.emit(id, data)
