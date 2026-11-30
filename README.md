@@ -47,7 +47,8 @@ tools/bench_hot_path.lua   host cost estimate of the output path
 
 What the 30 surveyed arc scripts actually draw, and why one mapping rule covers them:
 `docs/arc-usage-survey.md`. How the output is shaped (smoothing times, kernel, comet in
-degrees, dither, keepalive) and what it costs: `docs/render-tuning.md`.
+degrees, dither, keepalive) and what it costs: `docs/render-tuning.md`. Why a Behringer
+X-Touch Mini cannot stand in the panel's place: `docs/xtouch-mini-findings.md`.
 
 ## Machine model
 
