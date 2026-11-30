@@ -550,6 +550,15 @@ function M.cleanup(st, keep_devices)
   return true
 end
 
+-- Change the configuration at runtime (mod menu, Phase 4). Everything that depends on it
+-- (render options, the outgoing queue, the blank timing) is rebuilt; frames and deltas are
+-- untouched, and the queue is reset so the new look is painted immediately.
+function M.set_config(st, cfg)
+  st = st or S
+  if not st then return nil end
+  return apply_config(st, cfgmod.sanitise(cfg, st.cfg or cfgmod.defaults))
+end
+
 function M.state() return S end
 
 function M.status(st)

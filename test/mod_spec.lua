@@ -237,6 +237,29 @@ return function()
     mod.cleanup(st, true)
   end
 
+  -- per-ring map is real: fit stretches a window over the whole 270 deg -------
+  do
+    local env = new_env()
+    local st = init(env)
+    local cfg = require("config")
+    local c = cfg.merge(cfg.defaults, nil)
+    c.rings[1].map = "fit"
+    c.rings[1].fit = { 0, 90 } -- only the first quarter of the arc circle
+    mod.set_config(st, c)
+    t.eq(st.slots[1][1].opts.map, "fit", "the ring took map = fit")
+    t.eq(st.slots[1][1].opts.fit[2], 90, "and its window")
+    local a = env.arc.vports[1]
+    a:segment(1, 0, math.pi, 15) -- 0..180 deg: half inside the window
+    local f = st.slots[1][1].frame
+    t.eq(f[8], 15, "cell 8 (39 deg) is inside the window and lit")
+    t.eq(f[40], 0, "cell 40 (222 deg) is outside and dropped")
+    local out = require("ring_render").render(f, st.slots[1][1].opts, {})
+    local lit = 0
+    for k = 1, 11 do if out[k] > 0 then lit = lit + 1 end end
+    t.ok(lit >= 10, "the fitted window uses almost the whole ring (" .. lit .. " LEDs)")
+    mod.cleanup(st, true)
+  end
+
   -- status line ---------------------------------------------------------
   do
     local env = new_env()
