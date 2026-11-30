@@ -24,6 +24,22 @@ The firmware itself lives in a separate clone of
 `447e4e0`); the ring-frame patch generated for this project is
 `fw/ring-frame.patch` in that clone, not here.
 
+## Pure modules (host tested, no norns dependencies)
+
+```
+lib/mft_proto.lua     protocol v2: constants, SysEx builders, input decoding
+lib/arc_map.lua       knob index -> virtual arc / ring, delta scaling
+lib/ring_render.lua   64 arc cells -> 11 per-LED levels  (patched firmware)
+lib/ring_reduce.lua   64 arc cells -> position + style    (stock firmware)
+lib/led_curve.lua     level <-> light, gamma, floor/ceiling  (docs/led-levels.md)
+lib/out_queue.lua     dirty tracking + rate limited sending
+lib/config.lua        defaults, sanitation, save/load
+```
+
+```bash
+~/.local/bin/lua test/run.lua     # 257 checks
+```
+
 ## Hardware probes
 
 ```
