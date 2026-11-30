@@ -62,10 +62,24 @@ p06 |delta| histogram (5 s per cell):
 - highest comfortable rate (p05): 250 msg/s; untested above.
 - abs(delta) raw / velocity ss=17 (p06): 1..2 / 1..34.
 - per-LED frames flicker or tearing (p10): none seen at 60 fps, also with 4 rings.
-- ring geometry: LED 0 sits at the top, index increases clockwise (operator report).
+- ring geometry (p15): 11 LEDs on a 270° pot arc, 27° per step, `angle_k = -135 + 27*k`
+  degrees clockwise from 12 o'clock. LED 0 = 7:30, LED 2 = 8:42, LED 5 = 12:00, LED 8 = 3:18,
+  LED 10 = 4:30, and 90° empty at the bottom. The operator walked a single LED from index 0 to
+  10 (started at 7, ran clockwise, skipped the bottom) and then saw the 2/5/8 triad at
+  9-12-3 "but 9 and 3 not exact", which is the 9° inset this table predicts. Cross-checks: the
+  stock firmware centres on `0x0400` = bit 10 of bits 5..15 (display_driver.c, and the comment
+  "non-blended detent display does not use 12 o'clock white LED"), and the vendor calls the
+  sweep "the standard 270º arc of a standard fixed pot".
+- contrast ceiling (p13 A): with fixed markers at 127, a moving peak of 112 hides them and 96
+  almost hides them; 80 and 64 stay distinct. Practical ceiling for a moving element: 80.
+- static frames after streaming (p14): a static frame draws before, during and after a 60 fps
+  stream, so nothing about streaming breaks static redraws. p13's "phase B did not draw" was a
+  bad briefing, not a firmware fault: the two dots were at 7h and 9h (LED 0 and LED 2) and the
+  briefing sent the operator to look at 12h and 2h.
+- sleep (F1.5): two `reset_idle_timer()` calls in native mode (SysEx handler + positional CC)
+  make host traffic wake and hold the panel. text 53330 -> 53342, bss unchanged.
 
-## Still open
+## Not yet verified
 
-- Sleep policy: MFU setting vs firmware patch vs keepalive.
-- Ring geometry must be measured per LED, not assumed: run p10 phase (b) offset
-  and note where each LED sits before hardcoding anything in lib/ring_render.lua.
+- p12 sleep sequence on hardware (needs the keepalive firmware flashed and Sleep at 1 min in
+  the Midi Fighter Utility).

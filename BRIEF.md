@@ -67,6 +67,13 @@ row by row (0..3 = top row).
   (configurable).
 
 **Ring rendering (what a position means)** — 11 white LEDs, index 0..10, LED 5 is at 12 o'clock:
+- Geometry, measured in p15: `angle_k = -135 + 27*k` degrees clockwise from 12 o'clock, so
+  LED 0 = 7:30, LED 2 = 8:42, LED 5 = 12:00, LED 8 = 3:18, LED 10 = 4:30. A 270° arc with 27° per
+  step and 90° empty at the bottom. Two independent confirmations: the stock firmware centres its
+  bit mask on `0x0400` (bit 10 of bits 5..15, i.e. five LEDs each side of 12 o'clock), and the
+  vendor describes the sweep as "the standard 270º arc of a standard fixed pot". Consequence: the
+  LEDs nearest to 3 and 9 o'clock sit about 9° inside, they are not at 90°. Keep this as a config
+  table (`led_angles`), never as a formula hidden in the renderer.
 - dot (0): one LED, `floor(pos/11.65)`; quantised to 11 positions. `pos = 0` => ring OFF (for non-detent types).
 - bar (1): LEDs 0..k lit.
 - blended bar (2): like bar, the leading LED has fractional PWM brightness => smooth. `pos = 0` => OFF.
