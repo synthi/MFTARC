@@ -8,6 +8,8 @@ package.path = "lib/?.lua;test/?.lua;" .. package.path
 local SPECS = {
   "led_curve_spec",
   "ring_render_spec",
+  "mft_proto_spec",
+  "arc_map_spec",
 }
 
 local passed, failed = 0, 0
