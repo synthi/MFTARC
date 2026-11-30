@@ -67,6 +67,10 @@ dust/code/mft_arc/          <- this repo (lib/, config, docs)
 dust/code/mft_arc_test/mft_arc_test.lua    <- copy of scripts/mft_arc_test.lua
 ```
 
+Mods are loaded once at startup (`lua/core/startup.lua:125`), so a fresh copy needs a
+restart (`SYSTEM > RESTART`), then `SYSTEM > MODS` shows `mft_arc` and it loads with its
+name in `dust/data/system.mods`.
+
 Enable it in SYSTEM > MODS, then run `mft_arc_test`. Turn any knob: a marker identifies the
 knob and a bar follows it; press the leftmost knob of a row to see the arc key. ENC 1 prints
 the CPU cost of the output stage, ENC 2 measures the live heap over 10 s of drawing.

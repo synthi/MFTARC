@@ -12,13 +12,21 @@ esperado y la línea que hay que reportar. Si algo falla, lo primero es `m.statu
 2. **Midi Fighter Utility**: `Sleep = 1 min` (campo 36 = 1; comprobable con
    `tools/probe/p12c_config.py`). El resto de ajustes dan igual: el mod fija su propio color,
    brillo e indicador. Canal de sistema: el de siempre (4 → status `0xB3`).
-3. **Instalación**:
+3. **Instalación** (en este norns de escritorio, el dust es `~/Documents/Grey Area`,
+   symlinkeado desde `~/Library/GreyArea/we/dust`):
    ```
-   ~/dust/code/mft_arc/            <- el repo entero (lib/, docs/)
-   ~/dust/code/mft_arc_test/mft_arc_test.lua   <- copia de scripts/mft_arc_test.lua
+   ~/Documents/Grey Area/code/mft_arc/                 <- mod (lib/ es lo que carga)
+   ~/Documents/Grey Area/code/mft_arc_test/mft_arc_test.lua   <- script de prueba
    ```
-   En maiden, `SYSTEM > MODS` debe listar `mft_arc`. Activarlo.
-4. Si el mod no aparece en la lista, es que falta `lib/mod.lua` en `~/dust/code/mft_arc/`.
+   Los mods se cargan **solo al arrancar** (`lua/core/startup.lua:125`, `mods.load(..., true)`),
+   así que después de copiarlo hay que reiniciar: `SYSTEM > RESTART` (o cerrar y abrir la app).
+   `mft_arc` ya está en `data/system.mods`; si en `SYSTEM > MODS` aparece con `-`, girar el
+   encoder 3 a la derecha para habilitarlo (eso solo escribe la lista: el load es al arrancar).
+4. Comprobar que se copió entero, desde una terminal:
+   ```
+   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 662 passed, 0 failed
+   ```
+   (cualquier `lua` 5.3 vale; si no hay, basta con ver que existe `lib/mod.lua`).
 
 ---
 
