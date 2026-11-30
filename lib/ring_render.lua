@@ -20,6 +20,10 @@ M.N_CELLS = 64
 M.N_LEDS = 11
 M.DEFAULT_ANGLES = { -135, -108, -81, -54, -27, 0, 27, 54, 81, 108, 135 }
 
+-- The end LEDs of the span lose half their angular band to the gap, so light landing on
+-- them is scaled by 2. See the comment in splat().
+M.default_end_gain = 2
+
 local SEAMS = { south = 180, north = 0 }
 
 function M.seam_deg(seam)
@@ -50,6 +54,8 @@ function M.splat(frame, cfg, acc)
   local seam = M.seam_deg(cfg.seam)
   local fit = cfg.fit
   local a_lo, a_hi = angles[1], angles[n]
+  local end_gain = cfg.end_gain
+  if end_gain == nil then end_gain = M.default_end_gain end
   local wedge = 0
 
   for i = 1, M.N_CELLS do
@@ -97,6 +103,16 @@ function M.splat(frame, cfg, acc)
         end
       end
     end
+  end
+
+  -- The two LEDs at the ends of the span only see half of their angular band: the other
+  -- half falls outside [a_lo, a_hi] (the 90 deg gap at the bottom, or the edge of a fitted
+  -- window). Without this, a uniform ring renders as 32 32 ... 32 16 with half-bright ends
+  -- (measured: gemini ring 4 / marcovaldo full-ring fills). Content near the gap edges is
+  -- compensated; the rest of the ring is untouched because each cell only reaches 1-2 LEDs.
+  if end_gain ~= 1 and n >= 3 then
+    acc[1] = acc[1] * end_gain
+    acc[n] = acc[n] * end_gain
   end
   return wedge
 end

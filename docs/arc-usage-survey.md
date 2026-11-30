@@ -88,6 +88,13 @@ An MFT LED spans 27 deg of the Twister ring = 24.5 deg of the usable 270 deg.
 Measured in `ring_render`: one full-bright cell becomes two LEDs at 117 and 10, i.e. a single
 dot is clearly visible and slightly widened. Two cells closer than ~5 arc cells merge.
 
+**One correction the real drawings forced:** the two LEDs at the ends of the 270 deg span see
+only half of their angular band (the other half falls in the gap), so a uniform ring rendered
+as `32 32 32 32 32 32 32 32 32 16 16` — a gradient that does not exist on an arc. It affects
+style B directly (gemini ring 4, marcovaldo full-ring fills) and any low-level full ring from
+arcify. `ring_render` now compensates those two LEDs (`end_gain = 2`, test: a uniform ring
+gives 11 LEDs within 1 level of each other).
+
 ## 6. Conclusion: one rule covers 25 of 26
 
 - **Default `compress`, `seam = south`, for every style.** Nothing is lost, north stays up
