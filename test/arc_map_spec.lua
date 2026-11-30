@@ -53,6 +53,44 @@ return function()
   t.eq(m.velocity_step(40, 34), 34, "velocity caps")
   t.eq(m.velocity_step(-40, 34), -34, "velocity caps negative")
 
+  -- row <-> arc rotation (cfg.primary_row) --------------------------------
+  -- identity with primary_row = 1
+  for d = 1, 4 do t.eq(m.row_for_arc(1, d), d, "primary 1: arc " .. d .. " on row " .. d) end
+  for row = 1, 4 do t.eq(m.arc_for_row(1, row), row, "primary 1: row " .. row .. " is arc " .. row) end
+  -- arc 1 draws on the chosen row and the rest follow it, wrapping
+  t.eq(m.row_for_arc(3, 1), 3, "primary 3: arc 1 on row 3")
+  t.eq(m.row_for_arc(3, 2), 4, "primary 3: arc 2 on row 4")
+  t.eq(m.row_for_arc(3, 3), 1, "primary 3: arc 3 wraps to row 1")
+  t.eq(m.row_for_arc(3, 4), 2, "primary 3: arc 4 on row 2")
+  -- and the inverse
+  for p = 1, 4 do
+    for row = 1, 4 do
+      local d = m.arc_for_row(p, row)
+      t.eq(m.row_for_arc(p, d), row, "primary " .. p .. ": row " .. row .. " round trips")
+    end
+  end
+  -- all 16 knobs, primary 2: knob 1..4 (row 1) belong to arc 4
+  t.eq(select(1, m.arc_ring(2, 0)), 4, "primary 2: knob 1 is arc 4")
+  t.eq(select(2, m.arc_ring(2, 0)), 1, "primary 2: knob 1 is ring 1")
+  t.eq(select(1, m.arc_ring(2, 4)), 1, "primary 2: knob 5 (row 2) is arc 1")
+  t.eq(select(1, m.arc_ring(2, 15)), 3, "primary 2: knob 16 (row 4) is arc 3")
+  t.eq(select(2, m.arc_ring(2, 15)), 4, "primary 2: knob 16 is ring 4")
+  -- every knob maps to exactly one (arc, ring) and every pair is hit once
+  for p = 1, 4 do
+    local seen = {}
+    for i = 0, 15 do
+      local d, r = m.arc_ring(p, i)
+      local key = d * 10 + r
+      t.ok(not seen[key], "primary " .. p .. ": knob " .. i .. " mapping is unique")
+      seen[key] = true
+    end
+    for d = 1, 4 do
+      for r = 1, 4 do
+        t.ok(seen[d * 10 + r], "primary " .. p .. ": arc " .. d .. " ring " .. r .. " has a knob")
+      end
+    end
+  end
+
   -- default ring output config
   local r = m.default_rings()
   t.eq(#r, 4, "four rings")

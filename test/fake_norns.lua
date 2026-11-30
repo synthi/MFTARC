@@ -111,8 +111,13 @@ function fake.new()
       dev = devtbl,
       port = port,
       event = nil,
+      -- norns' Midi:send copies the bytes into a C buffer before returning
+      -- (weaver.cc _midi_send), and the mod reuses its message buffers, so recording a
+      -- copy here is both faithful and what makes assertions on old messages meaningful.
       send = function(self, bytes)
-        env.sent[#env.sent + 1] = { id = id, bytes = bytes }
+        local c = {}
+        for i = 1, #bytes do c[i] = bytes[i] end
+        env.sent[#env.sent + 1] = { id = id, bytes = c }
       end,
     }
     midi.devices[id] = d

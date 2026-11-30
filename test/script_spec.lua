@@ -5,7 +5,7 @@ local fake = require("fake_norns")
 local mod = require("mod")
 
 local function screen_stub()
-  local s = { lines = {} }
+  local s = { lines = {}, prints = {} }
   -- norns calls these with a dot (screen.text(...)), so no implicit self
   s.clear = function() end
   s.update = function() end
@@ -17,15 +17,25 @@ local function screen_stub()
   return s
 end
 
-local function load_script(env)
+local function load_script(env, on_sleep)
   local src = io.open("scripts/mft_arc_test.lua", "r")
   if not src then return nil, "cannot open scripts/mft_arc_test.lua" end
   local code = src:read("a")
   src:close()
   local scr = screen_stub()
+  scr.prints = {}
   local genv = setmetatable({
     arc = env.arc,
     screen = scr,
+    -- maiden output, captured instead of dumped into the test log
+    print = function(...)
+      local parts = {}
+      for i = 1, select("#", ...) do parts[i] = tostring(select(i, ...)) end
+      scr.prints[#scr.prints + 1] = table.concat(parts, " ")
+    end,
+    -- norns' clock: sleep yields to the scheduler; here it runs one real mod tick
+    clock = { sleep = function(d) if on_sleep then on_sleep(d or 0) end end,
+              run = function(f) return f end, cancel = function() end },
     include = function(name)
       if name == "mft_arc/lib/mod" then return mod end
       error("unexpected include " .. tostring(name))
@@ -53,7 +63,14 @@ return function()
   env.now = function() return clk.now end
   local st = mod.init({ arc = env.arc, midi = env.midi, norns = env.norns,
                         now = env.now, globals = {} })
-  local scr, s = load_script(env)
+  -- one real 60 Hz tick of the mod per script sleep, and the fake's message log dropped:
+  -- that recorder does not exist on norns and would be measured as a leak.
+  local function on_sleep(d)
+    clk.now = clk.now + d
+    mod.tick(st)
+    env.sent = {}
+  end
+  local scr, s = load_script(env, on_sleep)
   t.ok(scr ~= nil, "script loads")
   if not scr then
     t.ok(false, "script did not load: " .. tostring(s))
@@ -112,6 +129,28 @@ return function()
 
   scr.enc(1, 1) -- the timing test must run and print its number
   t.ok(has("ms/tick"), "bench printed a number on screen: " .. table.concat(s.lines, " | "))
+
+  -- ENC 2: 10 s of moving picture, collectgarbage("count") trend on screen and in maiden
+  s.prints = {}
+  s.lines = {}
+  scr.enc(2, 1)
+  t.ok(has("gc "), "the memory test reports KB on screen: " .. table.concat(s.lines, " | "))
+  local maiden = table.concat(s.prints, "\n")
+  t.ok(maiden:find("heap", 1, true) ~= nil, "maiden line has the heap delta: " .. maiden)
+  t.ok(maiden:find("KB/s", 1, true) ~= nil, "and the rate")
+  t.ok(maiden:find("FLAT", 1, true) ~= nil, "the live heap is flat, no leak: " .. maiden)
+  t.ok(maiden:find("samples KB:", 1, true) ~= nil, "and the raw samples")
+  -- the picture really moved during the test, on every knob
+  local moved = 0
+  for d = 1, 4 do
+    for r = 1, 4 do
+      local f = st.slots[d][r].frame
+      local n = 0
+      for i = 1, 64 do if f[i] > 0 then n = n + 1 end end
+      if n > 0 then moved = moved + 1 end
+    end
+  end
+  t.eq(moved, 16, "all 16 knobs still have content after the memory test")
 
   -- pressing knob 1 of a row reaches the row's arc key (n = 1 by default)
   s.lines = {}

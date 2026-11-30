@@ -98,6 +98,54 @@ function M.position(i, pos, channel)
   return { 0xB0 | (channel or M.SYSTEM_CHANNEL), M.CC_TWIST + i, pos }
 end
 
+------------------------------------------------------------------------ preallocated
+-- The output tick must not allocate. These build into a buffer allocated once.
+--
+-- Layout of a ring-frame message with n blocks (13 bytes each):
+--   F0 00 01 79 06 | 01 | (03 ii l1..l11)*n | F7      = 7 + 13*n bytes
+-- and `M.config({M.block_ring_frame(...)})` produces exactly the same bytes (there is a
+-- test that compares them for every n). Bytes are copied by _norns.midi_send before it
+-- returns (weaver.cc malloc + memcpy), so the same buffer can be reused right after.
+
+function M.ring_msg_size(n) return 7 + 13 * n end
+
+function M.new_ring_msg(n)
+  if n > M.MAX_RING_BLOCKS then n = M.MAX_RING_BLOCKS end
+  local buf = {}
+  for i = 1, 5 do buf[i] = M.HEADER[i] end
+  buf[6] = M.CONFIG_SUB
+  for j = 0, n - 1 do
+    local base = 7 + 13 * j
+    buf[base] = M.RING_SUB
+    buf[base + 1] = 0
+    for t = 2, 12 do buf[base + t] = 0 end
+  end
+  buf[7 + 13 * n] = 0xF7
+  return buf
+end
+
+-- Fill `buf` (from new_ring_msg(#keys)) with n ring frames. vals[j] holds the 11 levels.
+-- Allocation free: reuse the same buf every tick.
+function M.ring_msg_into(buf, keys, vals, n)
+  for j = 1, n do
+    local base = 13 * j - 6 -- 7 + 13*(j-1)
+    buf[base] = M.RING_SUB
+    buf[base + 1] = keys[j]
+    local v = vals[j]
+    for t = 1, M.N_RING_LEDS do buf[base + 1 + t] = v[t] or 0 end
+  end
+  return buf
+end
+
+-- Position CC into a 3 byte buffer, allocation free.
+function M.position_into(buf, i, pos, channel)
+  buf[1] = 0xB0 | (channel or M.SYSTEM_CHANNEL)
+  buf[2] = M.CC_TWIST + i
+  if pos < 0 then pos = 0 elseif pos > 127 then pos = 127 end
+  buf[3] = pos
+  return buf
+end
+
 -- Decode one incoming message into an existing table (no allocation).
 -- ev = { kind = "twist"|"press"|"side", index = 0.., value = .., raw = d2 }
 function M.decode_into(ev, status, d1, d2)

@@ -31,16 +31,15 @@ for r = 1, RINGS do
 end
 
 local sent = 0
+local pool = {} -- preallocated messages, as mod.lua does
 local queue = aq.new({
   budget = 20,
   batch_size = mft.MAX_RING_BLOCKS,
   send = function() sent = sent + 1 end,
-  build = function(entries)
-    local blocks = {}
-    for k = 1, #entries do
-      blocks[k] = mft.block_ring_frame(entries[k].key, entries[k].value)
-    end
-    return mft.config(blocks, mft.MAX_RING_BLOCKS)[1]
+  build = function(keys, vals, n)
+    local buf = pool[n]
+    if not buf then buf = mft.new_ring_msg(n); pool[n] = buf end
+    return mft.ring_msg_into(buf, keys, vals, n)
   end,
 })
 

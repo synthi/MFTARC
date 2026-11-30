@@ -63,22 +63,48 @@ out. `key_n = "one"` sends `key(1, z)` because that is what an arc 2025 reports 
 quote in "Phase 2" of `docs/arc-usage-survey.md`); `key_n = "ring"` sends the ring index
 instead for scripts written for a hypothetical four-button arc.
 
+## 6. Lifecycle: blank delay and keepalive
+
+`blank_delay` (0.25 s) holds an empty frame back so that `Arc.cleanup()`'s `all(0)` cannot
+flash the panel black between scripts; the next script's `init()` cancels it.
+
+The firmware sleeps its panel after `Sleep` minutes without MIDI, and
+`reset_idle_timer()` runs at the top of `native_mode_handle_sysex_command()`
+(`src/native_mode.c:298`), so the mod resends **the frame already on the screen** every
+`KEEPALIVE_S = 5` s when nothing else was sent. It never re-sends `enter` (that resets the
+panel configuration), the picture is identical so it is idempotent, and it sends nothing if
+nothing was ever drawn. `idle_minutes` (default **0 = never stop**) lets the device sleep
+after that many minutes without a change or an input: `m.status()` then reports
+`keepalive idle-off`.
+
+
 ## Measured cost (host estimate)
 
 `tools/bench_hot_path.lua`, Lua 5.4 on a Macbook, 4 rings, one bar + one dot per ring,
 2000 ticks:
 
 ```
-245 us per tick   (61 us per ring)   1.47 % of a 60 Hz frame
-4.15 KB allocated per tick          (the SysEx messages themselves)
+233 us per tick   (58 us per ring)   1.40 % of a 60 Hz frame
+1 byte allocated per tick           (was 4154 before the preallocated path)
 0.05 bytes per render               (the render path allocates nothing)
 ```
 
-The allocation that remains is the outgoing message: `out_queue` copies each frame and
-`mft_proto.config` builds the byte arrays, which norns' `dev:send` requires. At 60 Hz that is
-~250 KB/s of garbage; if it ever shows up as dropped frames on the norns, the fix is a
-preallocated message buffer, not a smaller frame.
+Nothing in the output tick creates a table any more. Each ring owns two 11-byte tables that
+are overwritten in place (the pending vector and the vector on screen), each batch size owns
+one prebuilt SysEx buffer that is refilled and handed to `dev:send`, and `_norns.midi_send`
+copies those bytes into a C buffer before returning (`weaver.cc`), so the same buffer can be
+reused on the next tick. The only allocation left is architecture-dependent news: the first
+frames resize the queue's small order/keys arrays.
 
-**The authoritative number is the one printed on the norns itself**: in
-`scripts/mft_arc_test.lua`, ENC 1 runs 600 output ticks with the port muted and prints
-`ms/tick` and the percentage of a 16.7 ms frame. It uses `os.clock()` (CPU time), as asked.
+**A ring is only sent when its 11 levels (after smoothing) differ from what is on the
+panel.** With static content the tick therefore sends nothing: `render` returns
+`recomputed = false` for an unchanged frame with settled smoothing, and even if it did not,
+the queue drops a vector equal to the last one sent. What still runs is the keepalive
+(below).
+
+**The authoritative numbers are the ones printed on the norns itself**, from
+`scripts/mft_arc_test.lua`: ENC 1 is `os.clock()` over 600 render ticks (device detached),
+ENC 2 animates all 16 rings for 10 s on the real path and samples
+`collectgarbage("count")` once per second *after a full collection*, i.e. the live set, with
+the first and second halves compared. Both print to maiden.
+

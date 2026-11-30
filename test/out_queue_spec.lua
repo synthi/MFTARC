@@ -2,18 +2,26 @@
 
 local oq = require("out_queue")
 
+local function copy(t)
+  if type(t) ~= "table" then return t end
+  local c = {}
+  for i = 1, #t do c[i] = t[i] end
+  return c
+end
+
 local function newq(opts)
   local sent = {}
   opts = opts or {}
-  opts.send = function(bytes) sent[#sent + 1] = bytes end
+  -- build() may hand back a buffer the queue reuses, so the recorder copies it
+  opts.send = function(bytes) sent[#sent + 1] = copy(bytes) end
   local q = oq.new(opts)
   return q, sent
 end
 
-local function frames(entries)
-  local keys = {}
-  for i = 1, #entries do keys[i] = entries[i].key end
-  return "B" .. table.concat(keys, ",")
+local function frames(keys, vals, n)
+  local k = {}
+  for i = 1, n do k[i] = keys[i] end
+  return "B" .. table.concat(k, ",")
 end
 
 return function()
@@ -99,4 +107,76 @@ return function()
   t.eq(q.budget, 5, "set_budget")
   q:set_budget(0)
   t.eq(q.budget, 5, "budget 0 ignored")
+
+  -- steady state allocates nothing ----------------------------------------
+  -- A ring frame is always 11 levels; here the builder writes into a buffer it owns, as
+  -- mod.lua does. After the first pass (which allocates the per-key tables) the heap must
+  -- not grow: that is the whole point of the stable buffers.
+  do
+    local msg = {}
+    for i = 1, 20 do msg[i] = 0 end
+    local sendn = 0
+    q = oq.new({
+      batch_size = 7,
+      send = function() sendn = sendn + 1 end,
+      build = function(keys, vals, n)
+        local pos = 7
+        for j = 1, n do
+          msg[pos] = 3
+          msg[pos + 1] = keys[j]
+          local v = vals[j]
+          for t = 1, 11 do msg[pos + 1 + t] = v[t] end
+          pos = pos + 13
+        end
+        return msg
+      end,
+    })
+    local frame = {}
+    for i = 1, 11 do frame[i] = 0 end
+    local function spin(iters)
+      for it = 1, iters do
+        for k = 1, 16 do
+          frame[1] = it % 128
+          frame[6] = k
+          q:put(k, frame)
+        end
+        q:flush()
+      end
+    end
+    spin(200) -- warm up: allocates the 16 stable tables and nothing else
+    collectgarbage("collect")
+    local before = collectgarbage("count")
+    spin(2000)
+    local after = collectgarbage("count")
+    local grew = after - before
+    t.ok(grew < 8, string.format("2000 ticks x 16 rings grew the heap %.2f KB (< 8)", grew))
+    t.ok(sendn > 2000, "and it did send (" .. sendn .. " messages)")
+    t.eq(q:pending(), 0, "everything drained")
+  end
+
+  -- the same value sent twice in a row is not sent again (static content) --
+  do
+    local n = 0
+    q = oq.new({ send = function() n = n + 1 end, build = function() return { 1 } end })
+    local v = { 5, 5, 5 }
+    t.eq(q:put(3, v), true, "first")
+    q:flush()
+    local m = n
+    for _ = 1, 100 do q:put(3, v) end
+    t.eq(q:flush(), 0, "100 identical puts after the send -> nothing to do")
+    t.eq(n, m, "no message left the queue")
+  end
+
+  -- shrinking array values keep their own length (no stale tail) ----------
+  do
+    local q2, sent = newq({ build = function(keys, vals, nn) return { nn } end })
+    q2:put(1, { 1, 2, 3 })
+    q2:flush()
+    t.eq(q2:put(1, { 1, 2 }), true, "a shorter array is a change")
+    q2:flush()
+    t.eq(q2:put(1, { 1, 2 }), false, "and is then deduplicated")
+    t.eq(q2:put(1, { 1, 2, 3 }), true, "growing back is a change too")
+    q2:flush()
+    t.eq(#sent, 3, "three messages in total")
+  end
 end

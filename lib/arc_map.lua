@@ -21,6 +21,25 @@ function M.arc(i) return M.row(i) + 1 end
 function M.ring(i) return M.col(i) + 1 end
 function M.knob(row, col) return row * M.COLS + col end
 
+-- Rows and virtual arcs are the same set, rotated: arc 1 (what Arc.connect(1) returns)
+-- is row `primary` (1..4), arc 2 the next row down, wrapping. primary = 1 is the
+-- identity. cfg.primary_row decides which physical row the first vport draws on.
+function M.row_for_arc(primary, d)
+  primary = primary or 1
+  d = d or 1
+  return (primary - 1 + (d - 1)) % M.ROWS + 1
+end
+
+function M.arc_for_row(primary, row)
+  primary = primary or 1
+  return (row - primary) % M.ROWS + 1
+end
+
+-- knob index 0..15 -> virtual arc, ring (the inverse of the layout above)
+function M.arc_ring(primary, i)
+  return M.arc_for_row(primary, M.row(i) + 1), M.col(i) + 1
+end
+
 M.defaults = {
   scale = 8,        -- arc delta per detent
   accel = true,     -- faster turns move further

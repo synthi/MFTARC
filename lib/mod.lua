@@ -86,6 +86,12 @@ local function new_state(opts)
     prev_add = nil,
     prev_remove = nil,
     ev = {},
+    pospool = { 0, 0, 0 }, -- reusable position CC buffer (stock firmware)
+    pool = {},             -- reusable ring-frame messages, one per batch size
+    keep_keys = {},        -- reusable keepalive batch
+    keep_vals = {},
+    active_at = nil,       -- last time the picture or an input actually changed
+    keepalive_off = false, -- true while the idle stop is in force
     slots = {},
   }
   for d = 1, amap.ROWS do
@@ -97,11 +103,22 @@ local function new_state(opts)
         rst = {},
         out = {},
         knob = amap.knob(d - 1, r - 1),
+        row = d,
         opts = nil,
       }
     end
   end
   return st
+end
+
+-- Preallocated message per batch size: the output tick never builds byte tables.
+local function ring_msg(st, keys, vals, n)
+  local buf = st.pool[n]
+  if not buf then
+    buf = mft.new_ring_msg(n)
+    st.pool[n] = buf
+  end
+  return mft.ring_msg_into(buf, keys, vals, n)
 end
 
 local function new_queue(st)
@@ -111,16 +128,10 @@ local function new_queue(st)
     budget = cfg.budget,
     batch_size = frames and mft.MAX_RING_BLOCKS or 1,
     send = function(bytes) return M.send(st, bytes) end,
-    build = function(entries)
-      if not frames then
-        return mft.position(entries[1].key, entries[1].value)
-      end
-      local blocks = {}
-      for k = 1, #entries do
-        blocks[k] = mft.block_ring_frame(entries[k].key, entries[k].value)
-      end
-      local msgs = mft.config(blocks, mft.MAX_RING_BLOCKS)
-      return msgs[1]
+    -- build(keys, vals, n): n rings, vals[j] holds the 11 levels (or a position)
+    build = function(keys, vals, n)
+      if not frames then return mft.position_into(st.pospool, keys[1], vals[1]) end
+      return ring_msg(st, keys, vals, n)
     end,
   })
 end
@@ -128,8 +139,12 @@ end
 local function apply_config(st, cfg)
   st.cfg = cfg
   for d = 1, amap.ROWS do
+    local row = amap.row_for_arc(cfg.primary_row, d)
     for r = 1, amap.COLS do
-      st.slots[d][r].opts = slot_opts(cfg, cfg.rings[r])
+      local slot = st.slots[d][r]
+      slot.opts = slot_opts(cfg, cfg.rings[r])
+      slot.knob = amap.knob(row - 1, r - 1)
+      slot.row = row
     end
   end
   st.queue = new_queue(st)
@@ -189,6 +204,8 @@ function M.attach(st, dev)
   if st.dev == dev and st.native then return false end
   if st.dev and st.dev ~= dev then M.leave_native(st) end
   st.dev = dev
+  st.active_at = st.now()
+  st.keepalive_off = false
   M.enter_native(st)
   M.paint(st, true) -- enter + config + first frame, all in this tick
   return true
@@ -304,20 +321,26 @@ function M.on_midi_event(st, data)
   if not data then return false end
   if not mft.decode_into(st.ev, data[1], data[2], data[3]) then return false end
   local ev = st.ev
-  local d = amap.arc(ev.index)
-  local r = amap.ring(ev.index)
-  st.events = st.events + 1
   local cfg = st.cfg
+  if not cfg then return false end
+  local d, r = amap.arc_ring(cfg.primary_row, ev.index)
+  st.events = st.events + 1
   if ev.kind == "twist" then
     local delta = amap.scale_delta(ev.value, {
       scale = cfg.scale, accel = cfg.accel, accel_gain = cfg.accel_gain,
     })
-    if delta ~= 0 then return emit_delta(st, d, r, delta) end
+    if delta ~= 0 then
+      st.active_at = st.now() -- real activity: the keepalive idle stop restarts
+      st.keepalive_off = false
+      return emit_delta(st, d, r, delta)
+    end
     return false
   elseif ev.kind == "press" then
     if cfg.key_from == "any" or r == 1 then
       local z = ev.value > 63 and 1 or 0
       local n = (cfg.key_n == "ring") and r or 1
+      st.active_at = st.now()
+      st.keepalive_off = false
       return emit_key(st, d, n, z)
     end
   end
@@ -362,6 +385,7 @@ function M.paint(st, force)
   st.last_tick = now
 
   local queue = st.queue
+  local changed = false
   for d = 1, amap.ROWS do
     for r = 1, amap.COLS do
       local slot = st.slots[d][r]
@@ -369,33 +393,63 @@ function M.paint(st, force)
       local out = rr.render(slot.frame, slot.opts, slot.st)
       if cfg.out_mode == "position" then
         local pos = reduce.reduce(slot.frame, slot.opts.rc, slot.rst)
-        queue:put(slot.knob, pos.pos)
+        if queue:put(slot.knob, pos.pos) then changed = true end
       elseif out.recomputed then
-        queue:put(slot.knob, out)
+        -- the queue drops it again if the 11 levels (after smoothing) did not change
+        if queue:put(slot.knob, out) then changed = true end
       end
     end
   end
-  return queue:flush()
+  local sent = queue:flush()
+  if changed then
+    st.active_at = now
+    st.keepalive_off = false
+  end
+  return sent
 end
 
--- The firmware sleeps its panel after a while without MIDI; resending the frame we
--- already sent costs nothing visually and keeps it awake. Never resend `enter`.
+-- The firmware sleeps its panel after a while without MIDI (Sleep in the utility), and
+-- reset_idle_timer() runs on every native SysEx (native_mode.c:298), so resending the
+-- frames we already sent keeps it awake. This never sends `enter` (that would reset the
+-- panel configuration), only the ring frames: the picture is identical, so it is idem-
+-- potent. Nothing is sent when nothing has been drawn, and cfg.idle_minutes > 0 stops it
+-- after that much inactivity so the device is allowed to sleep.
 function M.keepalive(st)
   if not st.native or not st.dev then return false end
+  local cfg = st.cfg
   local now = st.now()
   if st.sent_at and (now - st.sent_at) < M.KEEPALIVE_S then return false end
+  if cfg.idle_minutes > 0 and st.active_at and (now - st.active_at) > cfg.idle_minutes * 60 then
+    st.keepalive_off = true
+    return false
+  end
+  st.keepalive_off = false
   local queue = st.queue
-  local blocks, n = {}, 0
-  for knob, value in pairs(queue.last) do
+  local sent = 0
+
+  if cfg.out_mode == "position" then
+    for key, value in pairs(queue.last) do
+      if type(value) ~= "table" then
+        if M.send(st, mft.position_into(st.pospool, key, value)) then sent = sent + 1 end
+      end
+    end
+    return sent > 0
+  end
+
+  local keys, vals, k = st.keep_keys, st.keep_vals, 0
+  for key, value in pairs(queue.last) do
     if type(value) == "table" then
-      n = n + 1
-      blocks[n] = mft.block_ring_frame(knob, value)
+      k = k + 1
+      keys[k] = key
+      vals[k] = value
+      if k == mft.MAX_RING_BLOCKS then
+        if M.send(st, ring_msg(st, keys, vals, k)) then sent = sent + 1 end
+        k = 0
+      end
     end
   end
-  if n == 0 then return false end
-  local msgs = mft.config(blocks, mft.MAX_RING_BLOCKS)
-  for i = 1, #msgs do M.send(st, msgs[i]) end
-  return true
+  if k > 0 and M.send(st, ring_msg(st, keys, vals, k)) then sent = sent + 1 end
+  return sent > 0
 end
 
 function M.tick(st)
@@ -527,6 +581,7 @@ function M.init(opts)
     for r = 1, amap.COLS do af.all(st.slots[d][r].frame, 0) end
   end
   st.blank_at = st.now() + cfg.blank_delay
+  st.active_at = st.now()
   S = st
   M.register_arcs(st)
   M.install_hooks(st)
@@ -556,7 +611,10 @@ end
 function M.set_config(st, cfg)
   st = st or S
   if not st then return nil end
-  return apply_config(st, cfgmod.sanitise(cfg, st.cfg or cfgmod.defaults))
+  local out = apply_config(st, cfgmod.sanitise(cfg, st.cfg or cfgmod.defaults))
+  st.active_at = st.now()
+  st.keepalive_off = false
+  return out
 end
 
 function M.state() return S end
@@ -564,10 +622,11 @@ function M.state() return S end
 function M.status(st)
   st = st or S
   if not st then return "mft_arc: not initialised" end
-  return string.format("mft_arc: %s | native=%s | %d events | %d msgs | %d rings pending%s",
+  return string.format("mft_arc: %s | native=%s | %d events | %d msgs | %d rings pending%s%s",
     st.dev and st.dev.name or "no device", tostring(st.native), st.events, st.msgs,
     st.queue and st.queue:pending() or 0,
-    st.cfg and st.cfg.out_mode == "position" and " (stock firmware)" or "")
+    st.cfg and st.cfg.out_mode == "position" and " (stock firmware)" or "",
+    st.keepalive_off and " | keepalive idle-off" or "")
 end
 
 return M

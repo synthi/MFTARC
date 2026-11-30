@@ -98,4 +98,24 @@ return function()
   os.remove(TMP)
 
   t.eq(type(c.encode(d)), "string", "encoder returns text")
+
+  -- lifecycle fields ------------------------------------------------------
+  t.eq(d.primary_row, 1, "primary_row defaults to the top row")
+  t.eq(d.idle_minutes, 0, "the keepalive never stops on its own by default")
+  local cfg = c.sanitise(c.merge(d, { primary_row = 3, idle_minutes = 12 }), d)
+  t.eq(cfg.primary_row, 3, "primary_row accepted")
+  t.eq(cfg.idle_minutes, 12, "idle_minutes accepted")
+  t.eq(c.sanitise(c.merge(d, { primary_row = 0 }), d).primary_row, 1, "primary_row 0 -> 1")
+  t.eq(c.sanitise(c.merge(d, { primary_row = 99 }), d).primary_row, 4, "primary_row clamped to 4")
+  t.eq(c.sanitise(c.merge(d, { primary_row = "x" }), d).primary_row, 1, "garbage -> default")
+  t.eq(c.sanitise(c.merge(d, { idle_minutes = -5 }), d).idle_minutes, 0, "negative idle -> 0")
+  t.eq(c.sanitise(c.merge(d, { idle_minutes = 1e9 }), d).idle_minutes, 1440, "idle capped at a day")
+  t.eq(c.sanitise(c.merge(d, { idle_minutes = 2.7 }), d).idle_minutes, 2, "idle is whole minutes")
+  -- and both survive a save/load round trip
+  f = io.open(TMP, "w"); f:close()
+  c.save(TMP, c.sanitise(c.merge(d, { primary_row = 4, idle_minutes = 7 }), d))
+  local rt = c.load(TMP, d)
+  t.eq(rt.primary_row, 4, "primary_row survives save/load")
+  t.eq(rt.idle_minutes, 7, "idle_minutes survives save/load")
+  os.remove(TMP)
 end

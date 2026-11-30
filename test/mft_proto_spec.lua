@@ -84,4 +84,47 @@ return function()
   t.eq(p.decode_into(e, 0xB3, 65, 63), true, "decode_into ok")
   t.eq(e.kind .. ":" .. e.index .. ":" .. e.value, "twist:1:-1", "decode_into fields")
   t.eq(p.decode_into(e, 0xB3, 63, 64), false, "decode_into rejects, keeps table")
+
+  -- preallocated messages: same bytes as the allocating builder, exact length -----
+  local function levels(seed)
+    local v = {}
+    for i = 1, p.N_RING_LEDS do v[i] = (seed * 17 + i * 7) % 128 end
+    return v
+  end
+  for n = 1, p.MAX_RING_BLOCKS do
+    local keys, vals = {}, {}
+    for j = 1, n do keys[j] = j + 3; vals[j] = levels(j) end
+    local blocks = {}
+    for j = 1, n do blocks[j] = p.block_ring_frame(keys[j], vals[j]) end
+    local want = p.config(blocks, p.MAX_RING_BLOCKS)[1]
+    local got = p.ring_msg_into(p.new_ring_msg(n), keys, vals, n)
+    t.eq(#got, p.ring_msg_size(n), n .. " blocks: length " .. p.ring_msg_size(n))
+    t.eq(#got, #want, n .. " blocks: same length as the allocating builder")
+    local same = true
+    for i = 1, #want do
+      if got[i] ~= want[i] then same = false end
+    end
+    t.ok(same, n .. " blocks: byte for byte identical")
+    t.eq(got[1], 0xF0, n .. " blocks: starts with F0")
+    t.eq(got[#got], 0xF7, n .. " blocks: ends with F7")
+  end
+  -- 7 blocks is the most that fits: 98 bytes, under the 127 byte SysEx buffer
+  t.ok(p.ring_msg_size(p.MAX_RING_BLOCKS) < 127, "a full message fits the firmware buffer")
+  t.ok(p.ring_msg_size(p.MAX_RING_BLOCKS + 1) > 100, "8 blocks would exceed 100 bytes")
+
+  -- rewriting the same buffer in place produces the new content, same identity
+  local keys, vals = { 5 }, { levels(1) }
+  local buf = p.new_ring_msg(1)
+  p.ring_msg_into(buf, keys, vals, 1)
+  t.eq(buf[8], 5, "knob index of block 1 at byte 8")
+  vals[1] = levels(2)
+  p.ring_msg_into(buf, keys, vals, 1)
+  t.eq(buf[9], vals[1][1], "levels rewritten in place")
+
+  -- position CC buffer
+  local pb = p.position_into({ 0, 0, 0 }, 7, 200)
+  t.eq(pb[1], 0xB3, "position status")
+  t.eq(pb[2], p.CC_TWIST + 7, "position CC")
+  t.eq(pb[3], 127, "position clamped to 127")
+  t.eq(p.position_into(pb, 0, -5)[3], 0, "position clamped to 0")
 end

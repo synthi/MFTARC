@@ -269,5 +269,157 @@ return function()
     t.ok(mod.status(st):find("Twister", 1, true) ~= nil, "status names the device")
     mod.cleanup(st, true)
   end
+
+  -- primary_row: which physical row arc 1 / vport 1 draws on ---------------
+  do
+    local env = new_env()
+    local st = init(env)
+    local cfg = require("config")
+    local c = cfg.merge(cfg.defaults, nil)
+    c.primary_row = 2 -- arc 1 on the second row, arc 4 on the first
+    mod.set_config(st, c)
+    t.eq(st.slots[1][1].knob, 4, "arc 1 ring 1 is knob 5 (index 4)")
+    t.eq(st.slots[1][1].row, 2, "arc 1 sits on row 2")
+    t.eq(st.slots[4][1].knob, 0, "arc 4 ring 1 is knob 1 (index 0)")
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local got = {}
+    for k = 1, 4 do
+      env.arc.vports[k].delta = function(n, d) got[#got + 1] = k .. ":" .. n .. ":" .. d end
+    end
+    -- knob 1 (row 1, col 1) now belongs to arc 4, ring 1, on vport 4
+    env.midi.emit(1, { 0xB3, 64 + 0, 65 })
+    t.eq(got[1], "4:1:8", "knob 1 reaches arc 4 ring 1")
+    -- knob 5 (row 2, col 1) is arc 1, ring 1
+    env.midi.emit(1, { 0xB3, 64 + 4, 65 })
+    t.eq(got[2], "1:1:8", "knob 5 reaches arc 1 ring 1")
+    -- and the outgoing frame carries the right knob index
+    env.arc.vports[1]:segment(1, 0, 1, 15)
+    env.advance(0.1)
+    mod.tick(st)
+    local last
+    for i = #env.sent, 1, -1 do
+      if env.sent[i].bytes[7] == mft.RING_SUB then last = env.sent[i].bytes; break end
+    end
+    t.ok(last ~= nil, "a ring frame was sent")
+    t.eq(last[8], 4, "for knob index 4, not 0")
+    mod.cleanup(st, true)
+  end
+
+  -- keepalive: static content sends nothing, then the same frame again ------
+  do
+    -- knob -> "levels" for every ring block in messages [from..to]
+    local function frame_map(env, from, to)
+      local m = {}
+      for i = from, to do
+        local b = env.sent[i].bytes
+        local pos = 7
+        while pos <= #b - 1 do
+          if b[pos] == mft.RING_SUB then
+            local lv = {}
+            for k = pos + 2, pos + 12 do lv[#lv + 1] = b[k] end
+            m[b[pos + 1]] = table.concat(lv, ",")
+            pos = pos + 13
+          else
+            pos = pos + 5
+          end
+        end
+      end
+      return m
+    end
+
+    local env = new_env()
+    local st = init(env)
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    env.arc.vports[1]:segment(1, 0, 1, 15)
+    env.advance(0.1)
+    mod.tick(st)
+    local n0 = #env.sent
+    t.ok(n0 > 0, "the frame was sent")
+    local on_panel = frame_map(env, 1, n0)
+    t.ok(on_panel[0] ~= nil and on_panel[0]:find("127", 1, true) ~= nil,
+      "knob 1 shows the lit segment")
+    -- 1 s of a completely static picture: nothing leaves (the keepalive is not due yet)
+    env.advance(0.5); mod.tick(st)
+    env.advance(0.5); mod.tick(st)
+    t.eq(#env.sent, n0, "static content: no traffic at all")
+    -- past KEEPALIVE_S it resends what is already on screen
+    env.advance(mod.KEEPALIVE_S + 0.1)
+    mod.tick(st)
+    t.ok(#env.sent > n0, "keepalive resent the frame after " .. mod.KEEPALIVE_S .. " s")
+    local ka = frame_map(env, n0 + 1, #env.sent)
+    local same, count = true, 0
+    for k, v in pairs(ka) do
+      count = count + 1
+      if on_panel[k] ~= v then same = false end
+    end
+    t.ok(count > 0, "the keepalive carried " .. count .. " rings")
+    t.ok(same, "every ring it resent is byte identical to what was on screen")
+    t.ok(ka[0] ~= nil, "including the one that is lit")
+    -- never `enter` again: that would reset the panel configuration
+    local enter = mft.enter()
+    local is_enter = false
+    for i = n0 + 1, #env.sent do
+      local b = env.sent[i].bytes
+      if #b == #enter then
+        local eq = true
+        for j = 1, #enter do if b[j] ~= enter[j] then eq = false end end
+        if eq then is_enter = true end
+      end
+    end
+    t.eq(is_enter, false, "keepalive never re-sends enter")
+    -- nothing on the panel (nothing was ever drawn): nothing to keep alive
+    local env2 = new_env()
+    local st2 = init(env2)
+    env2.midi.norns_add(1, "Midi Fighter Twister")
+    st2.queue:reset() -- pretend no frame ever reached the device
+    local m0 = #env2.sent
+    env2.advance(mod.KEEPALIVE_S + 1)
+    t.eq(mod.keepalive(st2), false, "keepalive with an empty panel does nothing")
+    t.eq(#env2.sent, m0, "and sends nothing")
+    mod.cleanup(st2, true)
+    mod.cleanup(st, true)
+  end
+
+  -- keepalive: idle_minutes stops it, activity restarts it ------------------
+  do
+    local env = new_env()
+    local st = init(env)
+    local cfg = require("config")
+    local c = cfg.merge(cfg.defaults, nil)
+    c.idle_minutes = 1
+    mod.set_config(st, c)
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    env.arc.vports[1]:segment(1, 0, 1, 15)
+    env.advance(0.1)
+    mod.tick(st)
+    local n0 = #env.sent
+    env.advance(6)
+    mod.tick(st)
+    t.ok(#env.sent > n0, "inside the window the keepalive still runs")
+    local n1 = #env.sent
+    env.advance(70) -- a minute of nothing at all
+    mod.tick(st)
+    t.eq(#env.sent, n1, "past idle_minutes the device is left alone")
+    t.eq(st.keepalive_off, true, "and the state reports it")
+    -- any real activity lets the panel be kept awake again
+    env.arc.vports[1]:segment(2, 0, 1, 15)
+    env.advance(0.1)
+    mod.tick(st)
+    t.eq(st.keepalive_off, false, "a new frame clears the idle stop")
+    t.ok(#env.sent > n1, "and it is sent")
+    local n2 = #env.sent
+    env.advance(6)
+    mod.tick(st)
+    t.ok(#env.sent > n2, "keepalive is back")
+    -- 0 means never stop (the default)
+    local c2 = cfg.merge(cfg.defaults, nil)
+    c2.idle_minutes = 0
+    mod.set_config(st, c2)
+    local n3 = #env.sent
+    env.advance(3600)
+    mod.tick(st)
+    t.ok(#env.sent > n3, "idle_minutes = 0 keeps it alive forever")
+    mod.cleanup(st, true)
+  end
 end
 

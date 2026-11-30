@@ -44,6 +44,8 @@ M.defaults = {
   -- lifecycle
   blank_delay = 0.25, -- seconds before a cleanup blank is sent (0 = immediately)
   arc_id_base = 200,  -- virtual arc device ids 200..204 (real arcs use small ids)
+  primary_row = 1,    -- physical row (1..4, top to bottom) that arc 1 / vport 1 draws on
+  idle_minutes = 0,   -- stop the keepalive after this much inactivity (0 = never stop)
   match_name = { "twister" }, -- lower-case substrings of the MIDI device name
   rings = {
     ring("compress", "south", { 127, 48, 0 }),
@@ -106,6 +108,8 @@ function M.sanitise(cfg, defaults)
   cfg.tau_release = clamp(cfg.tau_release, 0, 2000, defaults.tau_release)
   cfg.blank_delay = clamp(cfg.blank_delay, 0, 5, defaults.blank_delay)
   cfg.arc_id_base = math.floor(clamp(cfg.arc_id_base, 100, 60000, defaults.arc_id_base))
+  cfg.primary_row = math.floor(clamp(cfg.primary_row, 1, arc_map.ROWS, defaults.primary_row))
+  cfg.idle_minutes = math.floor(clamp(cfg.idle_minutes, 0, 1440, defaults.idle_minutes))
   if type(cfg.dither) ~= "boolean" then cfg.dither = defaults.dither end
   cfg.key_from = (cfg.key_from == "any") and "any" or "first"
   cfg.key_n = (cfg.key_n == "ring") and "ring" or "one"
