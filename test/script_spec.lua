@@ -17,11 +17,32 @@ local function screen_stub()
   return s
 end
 
+-- The test script lives in scripts/ in the repo, but the installer does NOT copy scripts/
+-- into the dust (that folder would show up as a fake script in SYSTEM > SELECT); there it
+-- lives at dust/code/mft_arc_test/mft_arc_test.lua. Look in both places so the tests run
+-- the same way from the repo and from an installed copy.
+local SCRIPT_CANDIDATES = {
+  "scripts/mft_arc_test.lua",
+  "../mft_arc_test/mft_arc_test.lua",
+}
+
+local function read_script()
+  for _, path in ipairs(SCRIPT_CANDIDATES) do
+    local f = io.open(path, "r")
+    if f then
+      local code = f:read("a")
+      f:close()
+      return code, path
+    end
+  end
+  return nil, nil
+end
+
 local function load_script(env, on_sleep)
-  local src = io.open("scripts/mft_arc_test.lua", "r")
-  if not src then return nil, "cannot open scripts/mft_arc_test.lua" end
-  local code = src:read("a")
-  src:close()
+  local code, path = read_script()
+  if not code then
+    return nil, "mft_arc_test.lua not found in " .. table.concat(SCRIPT_CANDIDATES, " or ")
+  end
   local scr = screen_stub()
   scr.prints = {}
   local genv = setmetatable({

@@ -25,6 +25,9 @@ for r = 1, RINGS do
     map = "compress", seam = "south", gamma = 2.0, gain = 1.0,
     kernel = "linear", tail_deg = 0, blur_deg = 0,
     floor = 0, ceiling = 127, dither = false,
+    -- the mod always passes cfg.curve; "gamma" is the default. Set BENCH_CURVE=linear to
+    -- compare: on this machine the two are within noise (~236 us vs ~240 us per tick).
+    curve = os.getenv("BENCH_CURVE") or "gamma",
     tau_attack = 15, tau_release = 90, dt = DT,
     fit = { -180, 180 },
   }

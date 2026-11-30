@@ -33,7 +33,7 @@ esperado y la línea que hay que reportar. Si algo falla, lo primero es `m.statu
    encoder 3 a la derecha para habilitarlo (eso solo escribe la lista: el load es al arrancar).
 4. Comprobar que se copió entero, desde una terminal:
    ```
-   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 885 passed, 0 failed
+   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 3466 passed, 0 failed
    ```
    (cualquier `lua` 5.3 vale; si no hay, basta con ver que existe `lib/mod.lua`).
 
@@ -71,20 +71,29 @@ el arco 1 y hacia dónde siguen los demás.
 
 ## 0b. El menú de ajustes (`PARAMETERS > MOD - MFT ARC`)
 
-Al final de la lista de parámetros hay un grupo `MOD - MFT ARC` con 21 entradas (18 ajustes +
+Al final de la lista de parámetros hay un grupo `MOD - MFT ARC` con 28 entradas (25 ajustes +
 3 acciones). Comprobación mínima, sin tocar nada más:
 
 1. `PARAMETERS` → bajar hasta `MOD - MFT ARC` → `arc 1 on row` tiene que valer **4** y
    `next arc goes` **up** (arco 1 en la fila de abajo, arco 4 arriba).
 2. Girar `arc 1 on row` a 1: los cuatro arcos cambian de fila **al instante**, y el reparto
    sigue teniendo sentido (`next arc goes` = `up` → arco 1 arriba, 2 debajo, ...). Volver a 4.
-3. `led colour` = `single` (blanco) por defecto: los 16 anillos del mismo color. Poner
-   `per arc` y luego `per knob` (este último es el de antes: un color por columna). Volver a
-   `single`.
-4. Girar `colour` unas cuantas posiciones: el panel entero cambia de color mientras girás.
-5. Con `+ save settings`, maiden dice `mft_arc: settings saved to .../data/mft_arc/`. Sin
+3. **Color y brillo por fila**: `arc 1 colour`..`arc 4 colour` son independientes. Poner
+   `arc 1 colour` = `red` y `arc 4 colour` = `blue`: **solo** cambian esas dos filas de LEDs de
+   knob, las otras dos siguen blancas. Poner `arc 2 colour` = `off`: esa fila se queda sin LED
+   de knob (solo el anillo). Volver las cuatro a `white`.
+4. **Brillo por fila**: `arc 1 led brightness` a 0 apaga **solo** el LED de knob de la fila 1
+   (el anillo se sigue viendo igual). A 40 queda tenue. Volver a 127.
+5. **Curvas**: con `mft_arc_test`, girar un knob para dejar una barra fija a media altura y
+   cambiar `led curve` recorriendo la lista. Tiene que **verse** el cambio. Referencia (nivel
+   que sale a valor de arc 0.25 / 0.5 / 0.75): `gamma` 6/28/67 (por defecto, la que ya tenías),
+   `exp hard` 4/15/45 (la más oscura), `linear` 32/64/95, `antilog` 60/95/115 (casi todo
+   encendido), `sigmoid` 20/64/107 y `contrast` 14/64/113 (las dos en S). Volver a `gamma`.
+6. `arc key from`: probar `first knob`, `second knob`, `third knob`, `fourth knob`, `all knobs`
+   y `sides`; en cada uno, solo el/los botones que tocan deben mandar la tecla del arc.
+7. Con `+ save settings`, maiden dice `mft_arc: settings saved to .../data/mft_arc/`. Sin
    pulsarlo, el archivo se escribe solo 1,5 s después del último giro.
-6. Cambiar `arc 1 on row` a 1 y **cambiar de script** (SELECT → cualquier otro y volver): el
+8. Cambiar `arc 1 on row` a 1 y **cambiar de script** (SELECT → cualquier otro y volver): el
    valor tiene que seguir en 1 (el grupo se reconstruye en `script_post_init` con el valor que
    el mod está usando de verdad). Volver a 4.
 

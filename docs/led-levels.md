@@ -46,11 +46,17 @@ Therefore:
 
 `level = floor + (ceiling - floor) * shape(v)`, `v` 0..1, `v = 0 -> 0` (off).
 
-- `shape = "gamma"` (default): `v^2.2`, the inverse of the eye curve -> visually even steps.
-  This is the `gamma` the firmware brief asks for; 2.2 is the value the table above implies.
-- `shape = "linear"`: light proportional to `v`. Correct *inside* `ring_render` after the splat
-  (the splat already works in linear light), top end looks compressed.
-- `shape = "log"` / `"sigmoid"`: available for taste; both have soft ends.
+- `curve = "gamma"` (default): `v^2.2`, the inverse of the eye curve -> visually even steps.
+  This is the curve the firmware brief asks for; 2.2 is the value the table above implies.
+- `curve = "linear"`: light proportional to `v`. Top end looks compressed.
+- `exp`, `exp soft`, `exp hard`: `(e^(g v) - 1)/(e^g - 1)` with g = 2.2, 1.2, 4.0. Only
+  `exp hard` is darker than gamma; the other two are brighter.
+- `antilog`, `anti gamma`: bright at the bottom, flat at the top (most of the ring lit).
+- `sigmoid`, `contrast`, `contrast soft`, `contrast hard`: S shapes. `contrast*` push the
+  extremes away from 0.5 by more than the smoothstep `sigmoid`.
+- `log`: bright, mild, kept as a reference.
+- Names are canonicalised (`exp soft` == `exp_soft`), so the menu, the config file and the
+  render path cannot disagree (`led_curve.canon`).
 - `floor` / `ceiling` **rescale** the output window instead of clamping it, so a dim ring keeps
   its full resolution inside a narrower range.
 

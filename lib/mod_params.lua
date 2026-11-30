@@ -31,11 +31,23 @@ P.PREFIX = "mft_arc_"
 local SPECS = {
   { id = "row",       name = "arc 1 on row",  type = "number", min = 1, max = 4, field = "primary_row" },
   { id = "dir",       name = "next arc goes", type = "option", options = { "up", "down" }, field = "row_dir" },
-  { id = "colormode", name = "led colour",    type = "option", options = cfgmod.color_modes, field = "color_mode" },
-  { id = "color",     name = "colour",        type = "option", options = cfgmod.palette_names, field = "color" },
+  { id = "color1",    name = "arc 1 colour",    type = "option", options = cfgmod.palette_names_off, field = "arc_color_1" },
+  { id = "color2",    name = "arc 2 colour",    type = "option", options = cfgmod.palette_names_off, field = "arc_color_2" },
+  { id = "color3",    name = "arc 3 colour",    type = "option", options = cfgmod.palette_names_off, field = "arc_color_3" },
+  { id = "color4",    name = "arc 4 colour",    type = "option", options = cfgmod.palette_names_off, field = "arc_color_4" },
+  { id = "level1",    name = "arc 1 led brightness", type = "number", min = 0, max = 127, field = "arc_level_1" },
+  { id = "level2",    name = "arc 2 led brightness", type = "number", min = 0, max = 127, field = "arc_level_2" },
+  { id = "level3",    name = "arc 3 led brightness", type = "number", min = 0, max = 127, field = "arc_level_3" },
+  { id = "level4",    name = "arc 4 led brightness", type = "number", min = 0, max = 127, field = "arc_level_4" },
   { id = "scale",     name = "knob step",     type = "number", min = 1, max = 64, field = "scale" },
   { id = "accel",     name = "acceleration",  type = "option", options = { "off", "on" }, field = "accel", bit = true },
-  { id = "keyfrom",   name = "arc key from",  type = "option", options = { "first knob", "any knob" }, field = "key_from" },
+  { id = "keyfrom",   name = "arc key from",  type = "option",
+    options = { "first knob", "second knob", "third knob", "fourth knob",
+                "all knobs", "sides" }, field = "key_from" },
+  { id = "curve",     name = "led curve",     type = "option",
+    options = { "linear", "gamma", "exp", "exp soft", "exp hard", "antilog",
+                "anti gamma", "sigmoid", "contrast", "contrast soft", "contrast hard",
+                "log" }, field = "curve" },
   { id = "bright",    name = "brightness",    type = "number", min = 2, max = 127, field = "ceiling" },
   { id = "floor",     name = "led floor",     type = "number", min = 0, max = 127, field = "floor" },
   { id = "blank",     name = "blank delay",   type = "number", min = 0, max = 5000, mul = 0.001, field = "blank_delay", fmt = "%d ms" },
@@ -52,9 +64,17 @@ local SPECS = {
 P.SPECS = SPECS
 P.n_params = #SPECS + 3 -- + the three triggers below
 
+-- Option names come from the menu with spaces ("exp soft", "anti gamma") but the config
+-- stores the canonical spelling ("exp_soft"). Compare both sides normalised so the round
+-- trip menu -> cfg -> menu keeps the option you picked. This was why the curve setting
+-- appeared to do nothing: cfg held "exp_soft", no option matched it, and the menu fell
+-- back to option 1 ("linear") while the mod kept drawing with the old curve.
+local function norm(s) return tostring(s):lower():gsub("%s+", "_") end
+
 local function option_index(spec, value)
+  local nv = norm(value)
   for i = 1, #spec.options do
-    if spec.options[i] == value then return i end
+    if norm(spec.options[i]) == nv then return i end
   end
   return nil
 end

@@ -225,7 +225,8 @@ function M.render(frame, cfg, st)
   M.smear(acc, cfg, st)
 
   local lopts = st.lopts
-  if not lopts then lopts = { shape = "linear" }; st.lopts = lopts end
+  if not lopts then lopts = {}; st.lopts = lopts end
+  lopts.curve = cfg.curve or "gamma"
   lopts.floor = cfg.floor or 0
   lopts.ceiling = cfg.ceiling or curve.MAX
 

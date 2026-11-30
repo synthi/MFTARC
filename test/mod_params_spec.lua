@@ -65,8 +65,9 @@ return function()
     t.eq(params:count(), P.n_params + 1, "group + every parameter + the triggers")
     t.eq(params:get(id("row")), 4, "arc 1 on the bottom row by default")
     t.eq(params:get(id("dir")), "up", "and the next arc goes up")
-    t.eq(params:get(id("colormode")), "single", "one colour everywhere by default")
-    t.eq(params:get(id("color")), "white", "white by default")
+    t.eq(params:get(id("color1")), "white", "every row is white by default")
+    t.eq(params:get(id("color4")), "white", "including the last one")
+    t.eq(params:get(id("level1")), 127, "and each row's knob LED is at full brightness")
     t.eq(params:get(id("blank")), 250, "blank delay in ms")
     t.eq(params:string(id("blank")), "250 ms", "the menu text, formatter and all")
     t.eq(params:string(id("row")), 4, "a number without a formatter shows its value")
@@ -120,27 +121,74 @@ return function()
     mod.cleanup(st, false)
   end
 
-  -- colours: single, per arc, per column ----------------------------------
+  -- colours and brightness: one per row (arc), independent -------------------
   do
     local st, params = setup()
     t.eq(st.rgb[1][1][1], 127, "white: red channel")
     t.eq(st.rgb[3][4][2], 127, "white: green channel")
     local red = 5 -- palette_names: white warm amber orange red
     t.eq(cfgmod.palette_names[red], "red", "palette index sanity")
-    params:set(id("color"), red)
-    t.eq(st.cfg.color, "red", "colour name stored")
-    t.eq(st.rgb[2][3][1], 127, "every ring is red now")
-    t.eq(st.rgb[2][3][3], 0, "with no blue")
+    params:set(id("color1"), red)
+    t.eq(st.cfg.arc_color_1, "red", "row 1 colour stored")
+    t.eq(st.rgb[1][1][1], 127, "row 1 ring 1 is red now")
+    t.eq(st.rgb[1][4][1], 127, "the whole row 1 is red")
+    t.eq(st.rgb[1][1][3], 0, "with no blue")
+    t.eq(st.rgb[2][1][1], 127, "and row 2 is untouched (still white)")
 
-    params:set(id("colormode"), 2) -- "arc"
-    t.eq(st.cfg.color_mode, "arc", "mode stored")
-    t.eq(st.rgb[1][2], st.cfg.rings[1].rgb, "arc 1 takes the first base colour")
-    t.eq(st.rgb[3][1], st.cfg.rings[3].rgb, "arc 3 the third")
-    t.eq(st.rgb[1][2], st.rgb[1][3], "and a whole row shares it")
+    -- off is a colour too, and it is per row
+    local off = #cfgmod.palette_names_off -- last option = "off"
+    t.eq(cfgmod.palette_names_off[off], "off", "off is the last colour option")
+    params:set(id("color2"), off)
+    t.eq(st.cfg.arc_color_2, "off", "row 2 set to off")
+    local c2 = st.rgb[2][1]
+    t.eq(c2[1] + c2[2] + c2[3], 0, "row 2 emits no colour")
+    t.eq(st.rgb[1][1][1], 127, "row 1 is still red")
 
-    params:set(id("colormode"), 3) -- "knob"
-    t.eq(st.rgb[1][2], st.cfg.rings[2].rgb, "per knob: column 2 takes colour 2")
-    t.eq(st.rgb[4][2], st.cfg.rings[2].rgb, "the same in every row")
+    -- brightness per row, independent of the colour
+    params:set(id("level1"), 0)
+    t.eq(st.cfg.arc_level_1, 0, "row 1 knob LED brightness 0")
+    t.eq(cfgmod.level_for(st.cfg, 1), 0, "and level_for agrees")
+    t.eq(cfgmod.level_for(st.cfg, 3), 127, "row 3 still full")
+    params:set(id("level1"), 50)
+    t.eq(st.cfg.arc_level_1, 50, "row 1 brightness back up")
+    mod.cleanup(st, false)
+  end
+
+  -- the curve menu actually reaches the render (this was the bug) -----------
+  do
+    local st, params = setup()
+    for i, name in ipairs({ "linear", "gamma", "exp", "exp soft", "exp hard", "antilog",
+                            "anti gamma", "sigmoid", "contrast", "contrast soft",
+                            "contrast hard", "log" }) do
+      params:set(id("curve"), i)
+      t.ok(st.cfg.curve ~= nil, name .. " sets a curve")
+      t.eq(params:get(id("curve")), name, name .. ": the menu shows what was picked")
+    end
+    -- "exp soft" must not collapse back to gamma
+    params:set(id("curve"), 4) -- exp soft
+    t.eq(st.cfg.curve, "exp_soft", "exp soft is stored canonically")
+    params:set(id("curve"), 2) -- gamma
+    t.eq(st.cfg.curve, "gamma", "and gamma is still the default you can go back to")
+    mod.cleanup(st, false)
+  end
+
+  -- the chosen curve really changes what the panel receives ----------------
+  do
+    local st, params, _, env = setup()
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local knob = st.slots[1][1].knob
+    -- one cell at level 8 (of 15) around 12 o'clock on arc 1 ring 1
+    for i = 1, 64 do env.arc.vports[1]:led(1, i, 0) end
+    env.arc.vports[1]:led(1, 9, 8)
+    env.advance(0.5)
+    params:set(id("curve"), 1) -- linear
+    local lin = last_ring_levels(env, knob)
+    params:set(id("curve"), 2) -- gamma (the default you already had)
+    local gam = last_ring_levels(env, knob)
+    local function peak(lv) local m = 0 for i = 1, 11 do if lv[i] > m then m = lv[i] end end return m end
+    t.ok(lin and gam, "the frame reached the panel with both curves")
+    t.ok(peak(lin) > 0, "linear lights the cell")
+    t.ok(peak(lin) > peak(gam), "gamma is visibly darker than linear at a mid level")
     mod.cleanup(st, false)
   end
 

@@ -64,6 +64,7 @@ local function slot_opts(cfg, r)
     kernel = cfg.kernel, tail_deg = cfg.tail_deg, blur_deg = cfg.blur_deg,
     floor = cfg.floor, ceiling = cfg.ceiling, dither = cfg.dither,
     tau_attack = cfg.tau_attack, tau_release = cfg.tau_release,
+    curve = cfg.curve,
     dt = 1 / cfg.rate_hz,
     -- stock-firmware fallback (never allocate inside the tick)
     rc = { offset = r.offset, span = r.span },
@@ -204,8 +205,11 @@ function M.send_config(st)
   for i = 0, mft.N_KNOBS - 1 do
     local d, r = amap.arc_ring(cfg.primary_row, i, dir)
     local rgb = st.rgb[d][r]
+    local kll = cfgmod.level_for(cfg, d)
+    local scale = kll / 127
     blocks[#blocks + 1] = mft.block_indicator(i, 1, 0, 0)
-    blocks[#blocks + 1] = mft.block_rgb(i, rgb[1], rgb[2], rgb[3])
+    blocks[#blocks + 1] = mft.block_rgb(i,
+      math.floor(rgb[1] * scale), math.floor(rgb[2] * scale), math.floor(rgb[3] * scale))
     blocks[#blocks + 1] = mft.block_input_mode(i, cfg.velocity and 1 or 0, 0)
   end
   local msgs = mft.config(blocks, mft.MAX_BLOCKS)
@@ -441,15 +445,37 @@ function M.on_midi_event(st, data)
     end
     return false
   elseif ev.kind == "press" then
-    if cfg.key_from == "any" or r == 1 then
+    local do_key = false
+    if cfg.key_from == "all knobs" then
+      do_key = true
+    elseif cfg.key_from == "first knob" and r == 1 then
+      do_key = true
+    elseif cfg.key_from == "second knob" and r == 2 then
+      do_key = true
+    elseif cfg.key_from == "third knob" and r == 3 then
+      do_key = true
+    elseif cfg.key_from == "fourth knob" and r == 4 then
+      do_key = true
+    end
+    -- "sides" is handled below; press events never come from side buttons
+    if do_key then
       local z = ev.value > 63 and 1 or 0
       local n = (cfg.key_n == "ring") and r or 1
       st.active_at = st.now()
       st.keepalive_off = false
       return emit_key(st, d, n, z)
     end
+  elseif ev.kind == "side" then
+    if cfg.key_from == "sides" then
+      local z = ev.value > 63 and 1 or 0
+      st.active_at = st.now()
+      st.keepalive_off = false
+      -- sides act on arc 1, key 1 ("arc key" = the single arc button);
+      -- any side button works indistinctly
+      return emit_key(st, 1, 1, z)
+    end
   end
-  return false -- side buttons are not mapped yet
+  return false -- side buttons only act as the arc key when key_from = "sides"
 end
 
 --------------------------------------------------------------------------- output

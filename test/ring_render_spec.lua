@@ -133,9 +133,9 @@ return function()
   t.eq(out[1], 80, "ceiling rescales the output range")
 
   local s2 = {}
-  out = rr.render(dot(1), { ema = 0.6 }, s2)
+  out = rr.render(dot(1), { ema = 0.6, curve = "linear" }, s2)
   t.eq(out[6], 70, "ema: first tick is 60% of the target")
-  out = rr.render(dot(1), { ema = 0.6 }, s2)
+  out = rr.render(dot(1), { ema = 0.6, curve = "linear" }, s2)
   t.eq(out[6], 98, "ema: converges towards the target")
 
   -- moving vs marker levels (contrast measured in p13)

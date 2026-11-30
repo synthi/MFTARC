@@ -46,24 +46,93 @@ end
 
 -- Shape functions take plain numbers (v, gamma, knee): no table is allocated per call,
 -- which matters because level() runs 11 times per ring per output tick.
+-- Every curve below keeps the same end points (0 -> 0, 1 -> 1) and is built on top of
+-- the gamma mapping that is already in use, never on raw linear light. That is what
+-- makes them comparable: pick one by ear/eye on the panel, not by spreadsheet.
 local function shape_linear(v) return v end
 local function shape_gamma(v, g) return v ^ g end
+-- Exponential normalised to (e^(g*v) - 1) / (e^g - 1). g picks where it bends:
+--   g < 2.2  -> brighter than gamma everywhere (gentler)
+--   g > 2.2  -> darker than gamma everywhere (more contrast), g = 4 is the dark one
+local function shape_exp(v, g)
+  if g <= 1 then return v end
+  local eg = math.exp(g)
+  local ev = math.exp(g * v)
+  if ev > eg then ev = eg end
+  return (ev - 1) / (eg - 1)
+end
+-- Antilog of the same exponential: 1 - exp(1-v, g). Very bright even at small v, so most of
+-- the ring is lit most of the time; the top end flattens out.
+local function shape_antilog(v, g)
+  return 1 - shape_exp(1 - v, g)
+end
+-- Inverse gamma: 1 - (1-v)^g. Bright at the bottom, flattens at the top (mirror of gamma).
+local function shape_anti_gamma(v, g)
+  return 1 - (1 - v) ^ g
+end
+-- Sigmoid in S: soft at both ends, steep in the middle.
 local function shape_sigmoid(v) return v * v * (3 - 2 * v) end
+-- Contrast: pushes the extremes away from 0.5, so a lit and an unlit side separate more.
+--   g > 1  -> darker below 0.5 and brighter above it than linear
+--   g = 1  -> linear
+local function shape_contrast(v, g)
+  local half = 0.5
+  if v <= half then
+    local x = v / half
+    return half * x ^ g
+  end
+  local x = (1 - v) / half
+  return 1 - half * x ^ g
+end
+-- Log: brightens the bottom, compresses the top more.
 local function shape_log(v, k) return math.log(1 + k * v) / math.log(1 + k) end
 
+-- Measured against gamma at v = 0.25 / 0.50 / 0.75 (level 0..127, floor 0, ceiling 127):
+--   gamma            6 / 28 / 67     the default, tuned to the panel
+--   exp hard         4 / 15 / 45     darker than gamma everywhere  (most contrast)
+--   exp              12 / 32 / 67    a touch brighter than gamma in the middle
+--   exp soft         19 / 45 / 80    clearly brighter than gamma
+--   linear          32 / 64 / 95     flat: the top end looks compressed
+--   antilog         60 / 95 / 115    almost everything lit, low end very bright
+--   anti gamma      60 / 99 / 121    same idea, even flatter at the top
+--   sigmoid         20 / 64 / 107    S: dark below half, steep through the middle
+--   contrast        14 / 64 / 113    S with the extremes pushed further out
+--   contrast soft   24 / 64 / 103    a gentler S than contrast
+--   contrast hard    8 / 64 / 119    the most extreme S (dark low, bright high)
+--   log             48 / 81 / 106    bright, mild
 local SHAPES = {
-  linear = shape_linear,   -- light proportional to v: top end looks compressed
-  gamma = shape_gamma,     -- visually even steps (default, gamma 2.2)
-  sigmoid = shape_sigmoid, -- soft at both ends, but 10% dead at each end
-  log = shape_log,         -- brightens the bottom, compresses the top more
+  linear        = shape_linear,   -- light proportional to v
+  gamma         = shape_gamma,    -- visually even steps (default, gamma 2.2)
+  exp           = shape_exp,      -- exp with gamma's own exponent
+  exp_soft      = function(v) return shape_exp(v, 1.2) end,
+  exp_hard      = function(v) return shape_exp(v, 4.0) end,
+  antilog       = shape_antilog,
+  anti_gamma    = shape_anti_gamma,
+  sigmoid       = shape_sigmoid,
+  contrast      = shape_contrast,
+  contrast_soft = function(v) return shape_contrast(v, 1.4) end,
+  contrast_hard = function(v) return shape_contrast(v, 3.0) end,
+  log           = shape_log,      -- reference
 }
 
 M.names = {}
 for name in pairs(SHAPES) do M.names[#M.names + 1] = name end
 table.sort(M.names)
 
+-- Canonical curve name: "exp soft", "Exp  Soft" and "exp_soft" all become "exp_soft".
+-- The menu shows names with spaces; the config file stores the canonical one. Nothing
+-- else should have to care about the spelling.
+function M.canon(name)
+  if type(name) ~= "string" then return nil end
+  local c = name:lower():gsub("%s+", "_")
+  if SHAPES[c] then return c end
+  return nil
+end
+
+M.SHAPES = SHAPES
+
 M.defaults = {
-  shape = "gamma",
+  curve = "gamma",
   gamma = M.EYE_GAMMA,
   knee = 9,
   floor = 0,
@@ -78,7 +147,7 @@ function M.level_f(v, opts)
   if v ~= v then return 0 end -- NaN
   if v <= 0 then return 0 end
   if v > 1 then v = 1 end
-  local f = SHAPES[opts.shape or M.defaults.shape] or shape_gamma
+  local f = SHAPES[M.canon(opts.curve or opts.shape or M.defaults.curve) or "gamma"]
   local lo = opts.floor or M.defaults.floor
   local hi = opts.ceiling or M.defaults.ceiling
   if lo < 0 then lo = 0 elseif lo > M.MAX then lo = M.MAX end

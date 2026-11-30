@@ -15,7 +15,7 @@ local M = {}
 M.ROWS = 4
 M.COLS = 4
 
-function M.row(i) return (i - i % M.COLS) / M.COLS end
+function M.row(i) return math.floor((i - i % M.COLS) / M.COLS) end
 function M.col(i) return i % M.COLS end
 function M.arc(i) return M.row(i) + 1 end
 function M.ring(i) return M.col(i) + 1 end

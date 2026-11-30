@@ -5,24 +5,26 @@
 -- empty environment, so a damaged file can never touch the mod's globals.
 
 local arc_map = require("arc_map")
+local led_curve = require("led_curve")
 
 local M = {}
 
 M.FILENAME = "mft_arc.conf"
 
-local function ring(map, seam, rgb)
-  return { map = map, seam = seam, gain = 1.0, offset = 0, span = 64, gamma = 2.0, rgb = rgb,
+local function ring(map, seam)
+  return { map = map, seam = seam, gain = 1.0, offset = 0, span = 64, gamma = 2.0,
            fit = { -180, 180 } }
 end
 
 M.defaults = {
-  version = 2,
+  version = 3,
   -- input
   scale = 8,
   accel = true,
   accel_gain = 0.5,
   velocity = false,
-  key_from = "first", -- "first": only the leftmost knob of a row presses; "any": all 4
+  key_from = "first knob", -- "first knob"/"second knob"/"third knob"/"fourth knob": only that knob of the row presses;
+                      -- "all knobs": any knob of the row; "sides": any side button
   key_n = "one",      -- "one": always key 1 (arc 2025 has one button); "ring": key <ring>
   -- output
   out_mode = "frames", -- "frames" (patched firmware) | "position" (stock firmware)
@@ -38,8 +40,19 @@ M.defaults = {
   -- brightness (docs/led-levels.md)
   floor = 0,
   ceiling = 127,
+  curve = "gamma", -- LED brightness curve: see led_curve.SHAPES
   marker_level = 127,
   moving_level = 78,
+  -- The RGB LED under each knob. One colour and one brightness per virtual arc (row),
+  -- chosen independently; "off" or brightness 0 leaves the ring without a knob LED.
+  arc_color_1 = "white",
+  arc_color_2 = "white",
+  arc_color_3 = "white",
+  arc_color_4 = "white",
+  arc_level_1 = 127,
+  arc_level_2 = 127,
+  arc_level_3 = 127,
+  arc_level_4 = 127,
   ema = 0, -- legacy per-tick alpha, superseded by tau_attack/tau_release
   -- lifecycle
   blank_delay = 0.25, -- seconds before a cleanup blank is sent (0 = immediately)
@@ -51,16 +64,11 @@ M.defaults = {
   row_dir = "up",
   idle_minutes = 0,   -- stop the keepalive after this much inactivity (0 = never stop)
   match_name = { "twister" }, -- lower-case substrings of the MIDI device name
-  -- colour of the 16 rings. "single": one colour everywhere; "arc": one per virtual arc
-  -- (row), reusing the four base colours below; "knob": one per column, as the four
-  -- base colours are laid out by default. `color` names one entry of palette.
-  color_mode = "single",
-  color = "white",
   rings = {
-    ring("compress", "south", { 127, 48, 0 }),
-    ring("compress", "south", { 0, 96, 127 }),
-    ring("compress", "south", { 72, 0, 127 }),
-    ring("compress", "south", { 96, 96, 0 }),
+    ring("compress", "south"),
+    ring("compress", "south"),
+    ring("compress", "south"),
+    ring("compress", "south"),
   },
 }
 
@@ -87,33 +95,42 @@ M.palette = {
 M.palette_names = { "white", "warm", "amber", "orange", "red", "pink", "magenta",
                     "purple", "violet", "blue", "cyan", "ice", "green", "lime", "yellow" }
 
-M.color_modes = { "single", "arc", "knob" }
+-- Palette names plus "off" (switch LED dark). Used for the per-row colour.
+M.palette_names_off = {}
+for _, n in ipairs(M.palette_names) do M.palette_names_off[#M.palette_names_off + 1] = n end
+M.palette_names_off[#M.palette_names_off + 1] = "off"
 
--- Colour (r, g, b) of ring `r` of virtual arc `d`, as a table the caller must not mutate.
--- Modes:
---   single  one colour for the whole panel
---   arc     arc d takes the base colour d (rings[1..4]; by default orange/cyan/purple/yellow)
---   knob    ring r takes the base colour r, so a column has one colour (the old behaviour)
-function M.rgb_for(cfg, d, r)
-  local mode = cfg.color_mode or "single"
-  local pal = M.palette[cfg.color] or M.palette.white
-  if mode == "arc" then
-    local ring_cfg = cfg.rings[((d - 1) % #cfg.rings) + 1]
-    return ring_cfg and ring_cfg.rgb or pal
-  elseif mode == "knob" then
-    local ring_cfg = cfg.rings[((r - 1) % #cfg.rings) + 1]
-    return ring_cfg and ring_cfg.rgb or pal
-  end
-  return pal
+M.OFF = { 0, 0, 0 }
+
+-- Canonical LED curve name, or nil when it is not a curve we know.
+function M.canon_curve(name) return led_curve.canon(name) end
+
+-- Colour (r, g, b) of virtual arc `d` (i.e. of its whole row), independent of the others.
+-- `arc_color_d` is a palette name or "off". The brightness is NOT applied here: it is
+-- per-row too (`arc_level_d`) and applied when the SysEx is built, so the table stays a
+-- plain colour and the menu can change colour and brightness separately.
+function M.rgb_for(cfg, d)
+  local name = cfg["arc_color_" .. math.floor(tonumber(d) or 0)]
+  if not name or name == "off" then return M.OFF end
+  return M.palette[name] or M.palette.white
+end
+
+-- 0..127 brightness of the RGB LED under each knob of virtual arc `d`.
+function M.level_for(cfg, d)
+  local v = cfg["arc_level_" .. math.floor(tonumber(d) or 0)]
+  v = tonumber(v) or 127
+  if v < 0 then v = 0 elseif v > 127 then v = 127 end
+  return math.floor(v)
 end
 
 -- 4x4 [arc][ring] colour table, built once per config change so the tick never
--- resolves a name or a mode.
+-- resolves a name or a mode. A whole row shares one colour.
 function M.rgb_table(cfg)
   local out = {}
   for d = 1, #cfg.rings do
+    local c = M.rgb_for(cfg, d)
     out[d] = {}
-    for r = 1, #cfg.rings do out[d][r] = M.rgb_for(cfg, d, r) end
+    for r = 1, #cfg.rings do out[d][r] = c end
   end
   return out
 end
@@ -173,11 +190,26 @@ function M.sanitise(cfg, defaults)
   cfg.arc_id_base = math.floor(clamp(cfg.arc_id_base, 100, 60000, defaults.arc_id_base))
   cfg.primary_row = math.floor(clamp(cfg.primary_row, 1, arc_map.ROWS, defaults.primary_row))
   cfg.row_dir = (cfg.row_dir == "down") and "down" or "up"
-  if not M.palette[cfg.color] then cfg.color = defaults.color end
-  if cfg.color_mode ~= "arc" and cfg.color_mode ~= "knob" then cfg.color_mode = "single" end
+  -- LED curves: accept the menu spelling ("exp soft") and the canonical one ("exp_soft"),
+  -- and store the canonical one. This was the reason the curve menu did nothing: the
+  -- option names had spaces and sanitise rejected them back to "gamma".
+  local canon = M.canon_curve(cfg.curve)
+  cfg.curve = canon or defaults.curve
+  -- one colour and one brightness per row, independent of each other
+  for d = 1, arc_map.ROWS do
+    local name = cfg["arc_color_" .. d]
+    if name ~= "off" and not M.palette[name] then
+      -- an unknown/missing name falls back to that row's default, not to "off": a damaged
+      -- file should not silently darken the knob LEDs
+      cfg["arc_color_" .. d] = defaults["arc_color_" .. d] or "white"
+    end
+    cfg["arc_level_" .. d] = math.floor(clamp(cfg["arc_level_" .. d], 0, 127, 127))
+  end
   cfg.idle_minutes = math.floor(clamp(cfg.idle_minutes, 0, 1440, defaults.idle_minutes))
   if type(cfg.dither) ~= "boolean" then cfg.dither = defaults.dither end
-  cfg.key_from = (cfg.key_from == "any") and "any" or "first"
+  local valid_key = { ["first knob"] = true, ["second knob"] = true, ["third knob"] = true,
+                      ["fourth knob"] = true, ["all knobs"] = true, sides = true }
+  if not valid_key[cfg.key_from] then cfg.key_from = defaults.key_from end
   cfg.key_n = (cfg.key_n == "ring") and "ring" or "one"
   if type(cfg.match_name) ~= "table" or #cfg.match_name == 0 then
     cfg.match_name = M.merge(defaults.match_name, nil)
@@ -214,10 +246,7 @@ function M.sanitise(cfg, defaults)
     local fb = clamp(fit[2], -180, 360, 180)
     if fb - fa < 1 then fa, fb = -180, 180 end
     r.fit = { fa, fb }
-    if type(r.rgb) ~= "table" or #r.rgb < 3 then
-      r.rgb = M.merge(defaults.rings[k].rgb, nil)
-    end
-    for c = 1, 3 do r.rgb[c] = math.floor(clamp(r.rgb[c], 0, 127, 0)) end
+    r.rgb = nil -- colour moved to the per-row arc_color_* settings (config v3)
     cfg.rings[k] = r
   end
   for k = #cfg.rings, arc_map.COLS + 1, -1 do cfg.rings[k] = nil end
@@ -289,6 +318,19 @@ function M.load(path, defaults)
   if version < 2 then
     t.primary_row = nil
     t.row_dir = nil
+  end
+  if version < 3 then
+    -- v2 had one colour for the whole panel (color_mode/color) and a global knob LED
+    -- brightness. Carry the visible result over: every row gets that colour, and the
+    -- brightness becomes the per-row level. "off" stays off.
+    local was = t.color
+    if was and was ~= "off" then
+      for d = 1, 4 do t["arc_color_" .. d] = t["arc_color_" .. d] or was end
+    end
+    if t.knob_led_level then
+      for d = 1, 4 do t["arc_level_" .. d] = t["arc_level_" .. d] or t.knob_led_level end
+    end
+    t.color_mode, t.color, t.knob_led_level = nil, nil, nil
   end
   t.version = defaults.version
   return M.sanitise(M.merge(defaults, t), defaults), true

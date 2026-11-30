@@ -32,7 +32,9 @@ return function()
     scale = 999, budget = 0, rate_hz = 5000, ema = 2,
     floor = 90, ceiling = 60, moving_level = 300,
     out_mode = "bogus", accel = "yes",
-    rings = { { map = "nope", offset = 100, span = 0, gain = 99, rgb = { 300, -5, 50 } } },
+    rings = { { map = "nope", offset = 100, span = 0, gain = 99 } },
+    arc_level_1 = 500, arc_level_2 = -20,
+    arc_color_1 = "chartreuse", arc_color_2 = "off",
   }))
   t.eq(s.scale, 64, "scale clamped")
   t.eq(s.budget, 1, "budget at least 1")
@@ -46,9 +48,10 @@ return function()
   t.eq(s.rings[1].offset, 63, "offset clamped")
   t.eq(s.rings[1].span, 1, "span clamped to at least 1")
   t.eq(s.rings[1].gain, 8, "gain clamped")
-  t.eq(s.rings[1].rgb[1], 127, "rgb clamped high")
-  t.eq(s.rings[1].rgb[2], 0, "rgb clamped low")
-  t.eq(s.rings[1].rgb[3], 50, "rgb kept")
+  t.eq(s.arc_level_1, 127, "arc level clamped high")
+  t.eq(s.arc_level_2, 0, "arc level clamped low")
+  t.eq(s.arc_color_1, "white", "unknown colour name falls back to the default, not to off")
+  t.eq(s.arc_color_2, "off", "off stays off")
 
   local s2 = c.sanitise(c.merge(d, { rings = { {}, {}, {}, {}, {}, {} } }))
   t.eq(#s2.rings, 4, "extra rings trimmed")
@@ -62,7 +65,8 @@ return function()
   t.eq(back.scale, 12, "scale survived the round trip")
   t.eq(back.rings[1].map, "fit", "nested map survived")
   t.eq(back.rings[1].seam, 90, "numeric seam survived")
-  t.eq(back.rings[1].rgb[1], 127, "rgb survived")
+  t.eq(back.arc_color_1, "white", "arc colour survived (default here)")
+  t.eq(back.arc_level_1, 127, "arc level survived")
   t.eq(back.marker_level, d.marker_level, "defaults fill the rest")
   os.remove(TMP)
 
@@ -122,36 +126,50 @@ return function()
   t.eq(rt.idle_minutes, 7, "idle_minutes survives save/load")
   os.remove(TMP)
 
-  -- colours -------------------------------------------------------------
-  t.eq(d.color_mode, "single", "one colour for the whole panel by default")
-  t.eq(d.color, "white", "and it is white")
+  -- colours: one colour + one brightness per row, independent --------------------
+  t.eq(d.arc_color_1, "white", "arc 1 white by default")
+  t.eq(d.arc_color_4, "white", "arc 4 white by default")
+  t.eq(d.arc_level_1, 127, "arc 1 knob LED at full brightness by default")
   t.eq(#c.palette_names >= 8, true, "the palette has something to choose from")
   for i = 1, #c.palette_names do
     local n = c.palette_names[i]
     t.ok(c.palette[n] ~= nil, "palette name " .. n .. " resolves")
     t.eq(#c.palette[n], 3, n .. " is an RGB triple")
   end
-  t.eq(c.sanitise(c.merge(d, { color = "chartreuse" }), d).color, "white",
-    "unknown colour falls back to white")
-  t.eq(c.sanitise(c.merge(d, { color_mode = "rainbow" }), d).color_mode, "single",
-    "unknown mode falls back to single")
+  t.ok(c.palette_names_off[#c.palette_names_off] == "off", "off is offered for the rows")
+  t.eq(#c.palette_names_off, #c.palette_names + 1, "palette + off")
 
-  local one = c.sanitise(c.merge(d, { color = "red" }), d)
-  local tbl = c.rgb_table(one)
-  t.eq(tbl[1][1][1], 127, "single: ring 1 of arc 1 is red")
-  t.eq(tbl[4][4], tbl[1][1], "single: every ring shares the same colour")
+  -- every row can be a different colour, including off
+  local rows = c.sanitise(c.merge(d, {
+    arc_color_1 = "red", arc_color_2 = "blue", arc_color_3 = "off", arc_color_4 = "green",
+  }), d)
+  local t4 = c.rgb_table(rows)
+  t.eq(t4[1][1][1], 127, "row 1 red: red channel")
+  t.eq(t4[1][1][3], 0, "row 1 red: no blue")
+  t.eq(t4[2][1][3], 127, "row 2 blue: blue channel")
+  t.eq(t4[3][1][1] + t4[3][1][2] + t4[3][1][3], 0, "row 3 off: no light")
+  t.eq(t4[4][1][2], 127, "row 4 green: green channel")
+  t.eq(t4[1][1], t4[1][4], "a row is one colour")
+  t.ok(t4[1][1] ~= t4[2][1], "neighbouring rows differ")
 
-  local per_arc = c.sanitise(c.merge(d, { color_mode = "arc" }), d)
-  local ta = c.rgb_table(per_arc)
-  t.eq(ta[1][3], per_arc.rings[1].rgb, "per arc: arc 1 uses base colour 1")
-  t.eq(ta[2][3], per_arc.rings[2].rgb, "per arc: arc 2 uses base colour 2")
-  t.eq(ta[1][1], ta[1][4], "per arc: a row is one colour")
+  -- per-row brightness is independent, and 0 silences that row's knob LEDs
+  local lv = c.sanitise(c.merge(d, { arc_level_1 = 0, arc_level_2 = 40, arc_level_3 = 127 }), d)
+  t.eq(c.level_for(lv, 1), 0, "row 1 knob LED off")
+  t.eq(c.level_for(lv, 2), 40, "row 2 at 40")
+  t.eq(c.level_for(lv, 3), 127, "row 3 full")
 
-  local per_knob = c.sanitise(c.merge(d, { color_mode = "knob" }), d)
-  local tk = c.rgb_table(per_knob)
-  t.eq(tk[1][2], per_knob.rings[2].rgb, "per knob: ring 2 uses base colour 2")
-  t.eq(tk[3][2], tk[1][2], "per knob: a column is one colour")
-  t.ok(tk[1][1] ~= tk[1][2], "per knob: neighbouring columns differ")
+  -- an old v2 file (panel colour + global knob brightness) is carried over --------
+  local f3 = io.open(TMP, "w")
+  f3:write("return { version = 2, color = \"orange\", knob_led_level = 64, scale = 6 }\n")
+  f3:close()
+  local mig, foundm = c.load(TMP, d)
+  t.eq(foundm, true, "a v2 file still loads")
+  t.eq(mig.scale, 6, "its real settings are kept")
+  t.eq(mig.arc_color_1, "orange", "the old panel colour becomes every row's colour")
+  t.eq(mig.arc_color_4, "orange", "including the last row")
+  t.eq(mig.arc_level_1, 64, "the old global brightness becomes every row's level")
+  t.eq(mig.version, 3, "and the file is now version 3")
+  os.remove(TMP)
 
   -- a version 1 file (before row_dir existed) gets the new row defaults ---
   local f2 = io.open(TMP, "w")
@@ -162,6 +180,6 @@ return function()
   t.eq(up.scale, 5, "its real settings are kept")
   t.eq(up.primary_row, 4, "but the row defaults to the bottom, not to the old top")
   t.eq(up.row_dir, "up", "and the direction is the new default")
-  t.eq(up.version, 2, "and the file is now version 2 when saved again")
+  t.eq(up.version, 3, "and the file is now version 3 when saved again")
   os.remove(TMP)
 end

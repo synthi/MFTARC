@@ -4,10 +4,6 @@ A norns **mod** that makes a Midi Fighter Twister (MFT) look like one to four
 monome **arc** devices: `arc.connect()` succeeds, knob turns fire
 `a.delta(n, d)`, and `a:led/all/segment/refresh` draw on the 11-LED rings.
 
-Private project, personal use only. The MFT firmware source it builds on is
-"view and modify for personal use" — **never publish firmware sources, patches
-or hex files**, keep this repo private.
-
 ## What is in here
 
 ```
@@ -20,10 +16,12 @@ BRIEF.md        the specification (read this first)
 BRIEF_FIRMWARE.md  firmware addendum: supersedes BRIEF.md section 0 / section 7
 ```
 
-The firmware itself lives in a separate clone of
-`DJ-TechTools/Midi_Fighter_Twister_Open_Source` (branch `setup-mode`, commit
-`447e4e0`); the ring-frame patch generated for this project is
-`fw/ring-frame.patch` in that clone, not here.
+The firmware itself lives in a separate clone,
+`synthi/Midi_Fighter_Twister_Open_Source` (a fork of
+`DJ-TechTools/Midi_Fighter_Twister_Open_Source`): branch `mft-arc-fw` at `aa83296`, three
+commits on top of upstream `447e4e0`, which is what gives the rings per-LED frames. The patch
+is generated in that clone (`fw/ring-frame.patch`) and the built hex is
+`build/dist/mft-447e4e0-ring-frame-keepalive.hex`; neither is in this repo.
 
 ## Pure modules (host tested, no norns dependencies)
 
@@ -43,7 +41,7 @@ tools/bench_hot_path.lua   host cost estimate of the output path
 ```
 
 ```bash
-~/.local/bin/lua test/run.lua          # 885 checks
+~/.local/bin/lua test/run.lua          # 3466 checks
 ~/.local/bin/lua tools/bench_hot_path.lua
 ```
 
@@ -72,13 +70,21 @@ reachable with the encoders, mappable, and saved like any other norns setting:
 ```
 arc 1 on row      1..4  which physical row arc 1 draws on        (default 4 = bottom)
 next arc goes     up/down                                    (default up)
-led colour        single / per arc / per knob                (default single)
-colour            white warm amber orange red pink magenta purple violet blue cyan ice green lime yellow
+arc 1 colour      palette + off                                   (default white)
+arc 2 colour      ...                                             (default white)
+arc 3 colour      ...                                             (default white)
+arc 4 colour      ...                                             (default white)
+arc 1 led brightness  0..127, knob RGB of row 1                  (default 127)
+arc 2 led brightness  ...                                        (default 127)
+arc 3 led brightness  ...                                        (default 127)
+arc 4 led brightness  ...                                        (default 127)
 knob step         1..64  arc ticks per detent                    (default 8)
 acceleration      off/on                                   (default on)
-arc key from      first knob / any knob                     (default first knob)
-brightness        2..127  ceiling for the moving levels        (default 127)
-led floor         0..127  what "off" looks like                    (default 0)
+arc key from      first/second/third/fourth knob, all knobs, sides  (default first knob)
+led curve         linear gamma exp "exp soft" "exp hard" antilog "anti gamma"
+                  sigmoid contrast "contrast soft" "contrast hard" log  (default gamma)
+brightness        2..127  ceiling for the ring levels            (default 127)
+led floor         0..127  bottom of the level window              (default 0)
 blank delay       0..5000 ms before a cleanup blank             (default 250)
 keepalive off     0..60 min of inactivity, 0 = never            (default 0)
 output mode       frames (patched firmware) / position (stock)
@@ -103,10 +109,191 @@ script change, and reading a parameter that is not there *raises*
 (`lua/core/paramset.lua:491`) — the "invalid paramset index" spam some mods print at boot —
 so nothing touches `params:get` without checking `params.lookup` first.
 
-**Colours.** `single` paints all sixteen rings one colour (the default, white). `per arc`
-gives each virtual arc one of the four base colours, so a row is one colour. `per knob` is the
-old behaviour: one colour per column. The four base colours are `rings[1..4].rgb` in the
-config file if you ever want to edit them by hand.
+### Quick manual, setting by setting
+
+The list above is the index; this is what each one actually does. Every change applies the
+moment you turn the encoder, is written to the config file 1.5 s later, and needs no restart,
+no script reload and no re-plug. The bracketed key is the name in
+`dust/data/mft_arc/mft_arc.conf`.
+
+#### Rows and keys
+
+**`arc 1 on row`** — 1..4, default **4** (bottom) [`primary_row`].
+Which physical row virtual arc 1 draws on, counting rows 1..4 from the top. Scripts never see
+this: they keep talking to arcs 1..4 and only the row underneath changes. The default puts
+arc 1 in the row closest to you, with 2..4 going up.
+
+**`next arc goes`** — `up` / `down`, default **up** [`row_dir`].
+Where arc 2 sits relative to arc 1, and so on for 3 and 4, wrapping at the edge: `up` = the
+row above. `arc 1 on row` = 1 with `down` is the old top-down layout (arc 1 at the top).
+
+**`arc key from`** — `first knob` / `second knob` / `third knob` / `fourth knob` /
+`all knobs` / `sides`, default **first knob** [`key_from`].
+Which physical button sends `key(n, z)` to the arc of that row. `first knob` = only the knob
+press in column 1 of that row, `second knob` = column 2, and so on; `all knobs` = any knob of
+the row; `sides` = any of the six side buttons. `z` is 1 on press and 0 on release, and `n` is
+always 1 because an arc 2025 reports a single button. `sides` always sends **arc 1**, because
+the side buttons are not tied to a row — that is the way to drive a script that only does
+`arc.connect(1)` without touching a knob.
+
+#### The knob LED (the RGB under each knob)
+
+The 11 LEDs of the ring are white and cannot change colour. The colour on the panel comes
+from the RGB LED under each knob, one per ring, and it is set per row.
+
+**`arc N colour`** — 15 palette names or `off`, default **white** [`arc_color_N`].
+`white warm amber orange red pink magenta purple violet blue cyan ice green lime yellow`, or
+`off` for no knob light at all on that row (the rings keep drawing). A row is one colour
+across its four knobs, and nothing else on the panel is coloured.
+
+**`arc N led brightness`** — 0..127, default **127** [`arc_level_N`].
+Scales that row's colour only: `0` is the same as `off`, `40` is a dim version of the colour.
+The ring LEDs have their own brightness (`brightness`, `led floor`) and this never touches
+them. Colour and brightness are separate settings, so a row can be dim red while the next is
+bright cyan.
+
+#### Knob response (input, not drawing)
+
+**`knob step`** — 1..64, default **8** [`scale`].
+Arc ticks sent per physical detent. An arc reports 1024 ticks per turn and the Twister one
+step per detent, so 8 ticks per detent makes a full physical turn roughly a full arc turn.
+Lower it for finer control (a script's value moves less per click), raise it to cross the
+ring in fewer turns. Only the input changes; nothing is drawn differently.
+
+**`acceleration`** — `off` / `on`, default **on** [`accel`].
+When on, a fast turn is multiplied (`accel_gain = 0.5` in the file: a raw delta of 2 becomes
+1.5x, 3 becomes 2x, and so on), so slow turns stay fine while the whole ring stays reachable
+in one gesture. Turn it off for scripts that feel jumpy, or when every detent must mean
+exactly `knob step` ticks.
+
+#### Ring brightness (how much light)
+
+**`led curve`** — 12 names, default **gamma** [`curve`].
+Maps arc level to LED level. The default inverts the eye curve so the visible steps look even;
+the others trade contrast for brightness. Measured levels are in the table a few lines down.
+Changing it changes the character of the whole panel: `exp hard` is the darkest, `antilog` and
+`anti gamma` light almost everything.
+
+**`brightness`** — 2..127, default **127** [`ceiling`].
+Ceiling of the ring levels: the brightest an LED may get, and the top of the window the curve
+works in. Lower it to dim the panel without changing its shape — it is a rescale, not a
+clamp, `level = floor + (ceiling - floor) * curve(v)`.
+
+**`led floor`** — 0..127, default **0** [`floor`].
+Bottom of that same window: a cell that is *almost* zero still gets at least this level. `0`
+keeps the unlit part of the ring truly black; `2..8` leaves a faint glow, which helps find the
+ring in the dark. A cell whose value is exactly 0 stays off whatever the floor is.
+
+#### Ring shape (how a value becomes a picture)
+
+**`led kernel`** — `linear` / `cosine`, default **linear** [`kernel`].
+How the light of one 64-cell arc cell is split between the two nearest LEDs. `cosine` puts
+less into the far LED (14.6% instead of 25% a quarter of the way across), so edges look sharper
+and isolated dots tighter. Both conserve total light.
+
+**`comet tail`** — 0..90 deg, default **0** [`tail_deg`].
+One-sided trail behind a moving peak, in degrees of arc: 80 deg is about three LEDs and past
+that the trail is under 5%. It makes fast movement something you can follow; it also smears
+scripts that light half the ring at once, which is why the default is off.
+
+**`blur`** — 0..45 deg, default **0** [`blur_deg`].
+Symmetric gaussian widening, sigma in degrees, normalised so a uniform ring stays uniform.
+Good for scripts that draw isolated dots, bad for sharp bars and edges.
+
+**`dither`** — `off` / `on`, default **off** [`dither`].
+Temporal error diffusion: the fractional part of a level is kept and alternated between the
+two hardware levels around it, so a wanted 1.5 comes out as 0,2,2,2,0,2... and the eye
+averages it into a brightness the hardware cannot address directly. Needs >= 60 Hz, shows up
+on gradients only, and costs the identical-frame shortcut (the frame has to keep alternating)
+— leave it off unless you are chasing the last visible step.
+
+#### Smoothing (milliseconds, not frames)
+
+**`attack`** — 0..500 ms, default **15** [`tau_attack`].
+Time constant for a level going up. `0` = no smoothing at all.
+
+**`release`** — 0..1000 ms, default **90** [`tau_release`].
+Time constant for a level coming down. Attack faster than release means no lag on a peak that
+is moving, while released values fade instead of vanishing. Both are `a = 1 - exp(-dt/tau)`,
+with `dt` measured from the previous output tick (clamped to 4..200 ms), so 30 fps and 60 fps
+smooth identically. Smoothing happens on the linear light, before the curve.
+
+#### Timing and lifecycle
+
+**`blank delay`** — 0..5000 ms, default **250** [`blank_delay`].
+`Arc.cleanup()` sends `all(0)` on every script change. Holding the empty frame back this long
+lets the next script's `init()` cancel it, so the panel does not flash black between scripts.
+`0` = obey the blank immediately.
+
+**`keepalive off`** — 0..60 min, default **0 (never)** [`idle_minutes`].
+The firmware sleeps its panel after `Sleep` minutes without MIDI, so the mod resends the frame
+already on screen every 5 s. This stops that after N minutes with no input and no change, so
+the panel may sleep; any knob or button wakes it and repaints. `m.status()` then reports
+`keepalive idle-off`.
+
+**`output mode`** — `frames` / `position`, default **frames** [`out_mode`].
+`frames` = one level per LED, which is what everything in this manual controls, and it needs
+the patched firmware. `position` = stock firmware: one position and one of five fixed styles
+per ring, so the ring still follows the value but per-LED levels do not exist and curves,
+tails, blur and dither have nothing to act on. If the rings show only a dot or a plain bar,
+the patch is missing and the mod has already fallen back to this.
+
+#### Actions
+
+**`+ print status`** — the one-line summary in maiden (`m.status()`): device, native mode,
+arcs wired/registered, where arc 1 is, events, messages, rings pending, keepalive state.
+**`+ save settings`** — write `dust/data/mft_arc/mft_arc.conf` now.
+**`+ reload settings`** — read that file back, discarding whatever the menu holds unsaved.
+
+#### Settings that live only in the file
+
+A few things are deliberately not in the menu, because they are set once and forgotten:
+
+| key | default | what it does |
+|---|---|---|
+| `accel_gain` | `0.5` | how hard fast turns are multiplied, see `acceleration` |
+| `velocity` | `false` | use the firmware's own velocity mode instead of scaling detents |
+| `key_n` | `"one"` | key index sent by `key`: `one` (as an arc 2025 reports) or `ring` |
+| `budget` | `20` | messages per flush |
+| `rate_hz` | `100` | flushes per second |
+| `arc_id_base` | `200` | virtual arc device ids 201..204 |
+| `match_name` | `{"twister"}` | lower-case substrings that identify the MFT in `Midi.add` |
+| `rings[n].map` | `"compress"` | how 64 cells are laid over 270 deg: `compress`, `crop`, `fit` |
+| `rings[n].seam` | `"south"` | where the ring's gap sits: `south`, `north`, or degrees |
+| `rings[n].gain`/`offset`/`span`/`gamma`/`fit` | 1 / 0 / 64 / 2 / -180..180 | per-ring trim of the same mapping |
+
+`ema`, `marker_level` and `moving_level` are early-phase keys: still accepted so that an old
+config file loads, no effect on the drawing.
+
+#### The curves, measured
+
+`gamma` is the default and the one tuned to the panel: the top 30 of 128 levels only buy 11%
+of perceived brightness, so the curve has to be the inverse of the eye. Going back to `gamma`
+restores exactly what you had. LED level (0..127) that each curve produces at arc value
+0.25 / 0.50 / 0.75:
+
+```
+gamma            6 / 28 / 67      the default
+exp hard         4 / 15 / 45      darker than gamma everywhere  (most contrast)
+exp             12 / 32 / 67      a touch brighter than gamma in the middle
+exp soft        19 / 45 / 80      clearly brighter than gamma
+linear          32 / 64 / 95      flat: the top end looks compressed
+antilog         60 / 95 / 115     almost everything lit, low end very bright
+anti gamma      60 / 99 / 121     same idea, even flatter at the top
+sigmoid         20 / 64 / 107     S: dark below half, steep through the middle
+contrast        14 / 64 / 113     S with the extremes pushed further out
+contrast soft   24 / 64 / 103     a gentler S than contrast
+contrast hard    8 / 64 / 119     the most extreme S
+log             48 / 81 / 106     bright, mild
+```
+
+See `docs/led-levels.md` for the PWM numbers behind all of this.
+
+> History of a bug worth knowing: the curve menu used to do nothing. The option names had
+> spaces (`"exp soft"`) but the config stored the canonical form (`exp_soft`), and `sanitise`
+> rejected anything not canonical back to `gamma`, so the menu showed your pick, the mod kept
+> drawing with the old curve. The names are now normalised in both directions
+> (`led_curve.canon`, `mod_params.norm`) and covered by tests.
 
 ## On the norns
 

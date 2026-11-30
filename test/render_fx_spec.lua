@@ -152,7 +152,7 @@ return function()
   rr.render(full, {}, st_probe)
   local gain15 = (1.5 / 127) / st_probe.acc[6]
   local st_d = {}
-  local cfg_d = { dither = true, gain = gain15 }
+  local cfg_d = { dither = true, gain = gain15, curve = "linear" }
   local vals, ones = {}, 0
   for i = 1, 24 do
     local o = rr.render(full, cfg_d, st_d)

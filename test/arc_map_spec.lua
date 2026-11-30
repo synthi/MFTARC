@@ -117,6 +117,16 @@ return function()
   t.eq(select(2, m.arc_ring(4, 12, -1)), 1, "default: knob 13 is ring 1")
   t.eq(select(1, m.arc_ring(4, 0, -1)), 4, "default: knob 1 (top left) is arc 4")
 
+  -- every mapping result is an INTEGER. It used to be 4.0 (row() divided with /), and
+  -- "arc_level_" .. 4.0 is "arc_level_4.0", a key that never exists: that silently broke
+  -- both the per-row colour and the per-row brightness lookups.
+  for i = 0, 15 do
+    local d, r = m.arc_ring(4, i, -1)
+    t.eq(math.type(d), "integer", "knob " .. (i + 1) .. ": arc is an integer")
+    t.eq(math.type(r), "integer", "knob " .. (i + 1) .. ": ring is an integer")
+  end
+  t.eq(math.type(m.row(5)), "integer", "row() is an integer")
+
 
   -- default ring output config
   local r = m.default_rings()

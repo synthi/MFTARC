@@ -210,7 +210,7 @@ return function()
   do
     local env = new_env()
     local st = pin_rows(init(env))
-    st.cfg.key_from = "any"
+    st.cfg.key_from = "all knobs"
     st.cfg.key_n = "ring"
     env.midi.norns_add(1, "Midi Fighter Twister")
     local var = { nil }
@@ -218,6 +218,63 @@ return function()
     -- knob 7 = row 1 (arc 1) column 3 (ring 4)
     env.midi.emit(1, { 0xB3, 80 + 7, 127 })
     t.eq(var[1], "4:1", "any knob presses, reported as key <ring>")
+    mod.cleanup(st, true)
+  end
+
+  -- key_from = second knob: only column 2 of each row presses
+  do
+    local env = new_env()
+    local st = pin_rows(init(env))
+    st.cfg.key_from = "second knob"
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local got = {}
+    env.arc.vports[2].key = function(n, z) got[#got + 1] = "k2:" .. n .. ":" .. z end
+    -- knob 6 = row 2, column 2 (ring 2) -> presses
+    env.midi.emit(1, { 0xB3, 80 + 5, 127 })
+    t.eq(#got, 1, "second knob of row 2 presses")
+    -- knob 1 = row 1, column 1 -> does not press
+    env.midi.emit(1, { 0xB3, 80 + 0, 127 })
+    t.eq(#got, 1, "first knob of row 1 does not")
+    mod.cleanup(st, true)
+  end
+
+  -- key_from = fourth knob: only column 4 of each row presses
+  do
+    local env = new_env()
+    local st = pin_rows(init(env))
+    st.cfg.key_from = "fourth knob"
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local got = {}
+    env.arc.vports[1].key = function(n, z) got[#got + 1] = "k1:" .. n .. ":" .. z end
+    -- knob 4 = row 1, column 4 -> presses (fourth knob of row 1, arc 1)
+    env.midi.emit(1, { 0xB3, 80 + 3, 127 })
+    t.eq(#got, 1, "fourth knob of row 1 presses")
+    t.eq(got[1], "k1:1:1", "fourth knob reports key 1 down")
+    -- knob 3 = row 1, column 3 -> does not press (third knob, key_from = fourth)
+    env.midi.emit(1, { 0xB3, 80 + 2, 127 })
+    t.eq(#got, 1, "third knob of row 1 does not")
+    mod.cleanup(st, true)
+  end
+
+  -- key_from = sides: any side button acts as key(1, z) on arc 1
+  do
+    local env = new_env()
+    local st = pin_rows(init(env))
+    st.cfg.key_from = "sides"
+    env.midi.norns_add(1, "Midi Fighter Twister")
+    local got = {}
+    env.arc.vports[1].key = function(n, z) got[#got + 1] = "ks:" .. n .. ":" .. z end
+    -- side button 0 (left column top), value 127 = down
+    env.midi.emit(1, { 0xB3, 96 + 0, 127 })
+    t.eq(#got, 1, "side 0 down -> key(1, 1)")
+    t.eq(got[1], "ks:1:1", "side 0 reports key 1 down")
+    -- side button 5 (right column bottom), value 0 = up
+    env.midi.emit(1, { 0xB3, 96 + 5, 0 })
+    t.eq(#got, 2, "side 5 up -> key(1, 0)")
+    t.eq(got[2], "ks:1:0", "side 5 reports key 1 up")
+    -- a knob press does nothing when key_from = sides
+    env.midi.emit(1, { 0xB3, 80 + 0, 127 })
+    t.eq(#got, 2, "knob press ignored with key_from = sides")
     mod.cleanup(st, true)
   end
 
@@ -411,16 +468,23 @@ return function()
     local white = rgb_on_panel(env, 0)
     t.eq(white[1], 127, "a fresh install sends white to knob 1")
     t.eq(white[3], 127, "on all three channels")
-    mod.set_field(st, "color", "red")
+    mod.set_field(st, "arc_color_4", "red") -- knob 1 is on the top row = arc 4
     local red = rgb_on_panel(env, 0)
-    t.eq(red[1], 127, "changing the colour resends the config: red")
+    t.eq(red[1], 127, "changing row 4's colour resends the config: red")
     t.eq(red[2], 0, "with no green")
     t.eq(red[3], 0, "and no blue")
-    -- per arc: knob 1 is on the top row, which is arc 4 with the default rows
-    mod.set_field(st, "color_mode", "arc")
-    local arc4 = rgb_on_panel(env, 0)
-    t.eq(arc4[1], st.cfg.rings[4].rgb[1], "per arc: the top row takes arc 4's base colour")
-    t.eq(arc4[3], st.cfg.rings[4].rgb[3], "all of it")
+    -- brightness is per row, and 0 silences that row's knob LEDs only
+    mod.set_field(st, "arc_level_4", 0)
+    local dark = rgb_on_panel(env, 0)
+    t.eq(dark[1] + dark[2] + dark[3], 0, "brightness 0 turns that row's knob LEDs off")
+    local other = rgb_on_panel(env, 12) -- knob 13 = bottom row = arc 1
+    t.eq(other[1], 127, "and only that row: the bottom row is still white")
+    mod.set_field(st, "arc_level_4", 40)
+    local half = rgb_on_panel(env, 0)
+    t.eq(half[1], math.floor(127 * 40 / 127), "brightness 40 scales the colour")
+    mod.set_field(st, "arc_color_3", "blue") -- the row below the top one
+    local below = rgb_on_panel(env, 4) -- knob 5 = row 3, column 1 = arc 3
+    t.eq(below[3], 127, "row 3 is blue while row 4 stays red")
     mod.cleanup(st, true)
   end
 
