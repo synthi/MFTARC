@@ -78,8 +78,42 @@ p06 |delta| histogram (5 s per cell):
   briefing sent the operator to look at 12h and 2h.
 - sleep (F1.5): two `reset_idle_timer()` calls in native mode (SysEx handler + positional CC)
   make host traffic wake and hold the panel. text 53330 -> 53342, bss unchanged.
+- sleep is easy to misread, and we misread it for two runs. Read live over the SysEx config pull
+  (`p12c_config.py`), this unit reports field 36 `sleep_timeout_index = 1` and field 37
+  `sleep_animation = 1`. One minute of silence sends the panel to sleep, and `sleep_frame()` case 1
+  runs `rainbow_wave_frame()`: the white rings go dark but the RGB LEDs under the knobs sweep
+  colours, so the panel looks awake. Judge sleep by the white rings, never by the RGB LEDs.
+  `clear_display_buffer()` is a `memset(0xFF)`, i.e. all off. Set Sleep Animation to lights off
+  (field 37 = 0) when a fully dark panel is wanted.
+- `sleep_timeout_map` (`display_driver.c:1274`) is `{0,1,3,5,10,20,30,60}` minutes, so index 0 is
+  never, not one minute. An unwritten EEPROM byte reads `0xFF`, `timeout_index > 7` clamps to
+  index 0, and that also means never.
+- leaving the Midi Fighter Utility open prevents sleep: `config.c:110` calls `reset_idle_timer()`
+  from the config handler, so every config read restarts the count.
+- post-flash enumeration: right after the Midi Fighter Utility writes a new hex the device can
+  appear in CoreMIDI as the generic `Dispositivo MIDI USB` instead of `Midi Fighter Twister`.
+  It is the same unit, in a transient state; replug it once and the real name is back. Anything
+  that matches the port by name has to run after that, or it reports "device not found".
+
+## p12 sleep sequence (verified on hardware, keepalive firmware)
+
+Five phases, all passed with Sleep = 1 min (field 36 = 1, confirmed by `p12c_config.py`) and the
+Midi Fighter Utility closed:
+
+1. static frame, then 120 s of silence -> rings dark at about 60 s, RGB wave running.
+2. resend the SAME frame -> wakes, same picture, no flicker.
+3. keepalive every 5 s for 90 s (18 frames) -> never slept.
+4. silence again for 120 s -> dark at about 60 s.
+5. one frame -> wakes.
+
+Consequences: a 5 s keepalive has 12x margin against a 1 min timeout, and a missed keepalive is
+self healing because the next frame wakes the panel. Nothing in the mod needs to poll sleep state.
+
+Method note: the first version of p12 waited 70 s against a 60 s timeout, so the asleep state
+lasted 10 s and the operator never saw it. That produced a false "the panel does not sleep" twice
+before `p12d_static.py` (static frame, ports closed, no host at all) proved that native mode does
+sleep. A silent window must be at least twice the timeout.
 
 ## Not yet verified
 
-- p12 sleep sequence on hardware (needs the keepalive firmware flashed and Sleep at 1 min in
-  the Midi Fighter Utility).
+- nothing on the firmware side: F0, F1 and F1.5 are closed.

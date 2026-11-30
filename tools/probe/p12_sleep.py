@@ -1,14 +1,16 @@
 """p12_sleep.py - does host MIDI wake the panel, and does a keepalive hold it?
 
-Needs the keepalive firmware (fw/native-keepalive.patch) and Sleep at the
-minimum in the Midi Fighter Utility (1 min).
+Needs the keepalive firmware (fw/native-keepalive.patch) and Sleep at 1 min in
+the Midi Fighter Utility (field 36 = 1, check with p12c_config.py). Watch the
+white rings: asleep means the rings are dark and the RGB LEDs run their wave.
 
-Phases, with a timestamp for each step:
-  1. draw a static frame, then stay silent 70 s  -> the panel should sleep
-  2. resend the SAME frame once                  -> should wake, no flicker
-  3. resend it every 5 s for 180 s               -> should never sleep
-  4. stay silent 90 s                            -> should sleep again
-  5. send one frame                              -> should wake again
+Phases, with a timestamp for each step. The silent windows are 120 s, i.e. twice
+the timeout, so the asleep state stays visible for a full minute:
+  1. draw a static frame, then stay silent 120 s  -> dark from ~60 s
+  2. resend the SAME frame once                   -> should wake, no flicker
+  3. resend it every 5 s for 90 s                 -> should never sleep
+  4. stay silent 120 s                            -> dark again from ~60 s
+  5. send one frame                               -> should wake again
 
     python3 p12_sleep.py
 """
@@ -43,8 +45,8 @@ def _on_term(signum, frame_):
     raise KeyboardInterrupt("signal %d" % signum)
 
 
-def main(gate=150.0, sleep_wait=70.0, keepalive_s=5.0, hold_s=180.0,
-         quiet_s=90.0):
+def main(gate=150.0, sleep_wait=120.0, keepalive_s=5.0, hold_s=90.0,
+         quiet_s=120.0):
     in_name, out_name = find_ports()
     out = mido.open_output(out_name)
     banner("p12 - sleep, wake on host MIDI, keepalive")
