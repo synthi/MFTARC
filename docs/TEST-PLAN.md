@@ -33,7 +33,7 @@ esperado y la línea que hay que reportar. Si algo falla, lo primero es `m.statu
    encoder 3 a la derecha para habilitarlo (eso solo escribe la lista: el load es al arrancar).
 4. Comprobar que se copió entero, desde una terminal:
    ```
-   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 3466 passed, 0 failed
+   cd "~/Documents/Grey Area/code/mft_arc" && lua test/run.lua    # 3491 passed, 0 failed
    ```
    (cualquier `lua` 5.3 vale; si no hay, basta con ver que existe `lib/mod.lua`).
 
@@ -49,25 +49,30 @@ mft_arc: 4 virtual arcs, 4 wired to vports
 mft_arc: arc 1 on row 4, settings in PARAMETERS > MOD - MFT ARC
 ```
 
-Y en `SYSTEM > DEVICES > ARC` aparecen **`MFT_ARC 1`..`MFT_ARC 4`** (son los cuatro arcos de
+Y en `SYSTEM > DEVICES > ARC` aparecen **`MFTARC 1`..`MFTARC 4`** (son los cuatro arcos de
 mentira; se asignan solos a los vports libres, por eso no hay que hacer nada ahí, y un arc de
-verdad conserva su vport si ya estaba asignado).
+verdad conserva su vport si ya estaba asignado). El nombre no contiene la cadena `arc <n>` a
+propósito: hay scripts que la buscan para detectar un arc 2011 de dos anillos (NDLS:
+`string.match(a.device.name, 'arc 2')`), y con el nombre viejo `mft_arc 2 virtual` el mod
+respondía que sí.
 
 Si en lugar de eso no hay nada de nada:
 
 | síntoma | qué significa |
 | --- | --- |
-| no sale la línea `loading mod: mft_arc` | el mod no está cargado: falta el reinicio, o `SYSTEM > MODS` tiene `MFT_ARC` en `-` |
+| no sale la línea `loading mod: mft_arc` | el mod no está cargado: falta el reinicio, o `SYSTEM > MODS` tiene `mft_arc` en `-` |
 | `mft_arc: WARNING no virtual arcs` | norns sin `_norns.arc.add` (o el mod cargado antes que el core) |
 | sale `4 virtual arcs ... 0 wired` | los cuatro vports los ocupan arcs reales: desconéctalos o cambia `arc_id_base` |
-| no sale `MFT_ARC` en DEVICES > ARC | el mod cargó por otra copia del repo: mira quién escribe la línea de arriba |
+| no sale `MFTARC` en DEVICES > ARC | el mod cargó por otra copia del repo: mira quién escribe la línea de arriba |
 | el MFT sigue en su banco, `arcs=4/4` | el device no coincide: `m.status()` dice `no device` o un nombre que no tiene "twister" |
 
 `m.status()` (en maiden) resume todo en una línea:
-`mft_arc: Midi Fighter Twister | native=true | arcs=4/4 | arc1=row4 up | 0 events | 7 msgs | 0 rings pending`.
+`mft_arc: Midi Fighter Twister | native=true | arcs=4/4 | arc1=row4 up | 0 events | 7 msgs | 0 rings pending | cfg=loaded /home/we/dust/data/mft_arc/mft_arc.conf`.
 `arcs=wired/registered` es el número que importa: **si el segundo no es 4, no hay arcos; si el
 primero no es 4, ningún script puede alcanzarlos**. `arc1=rowN up|down` dice en qué fila está
-el arco 1 y hacia dónde siguen los demás.
+el arco 1 y hacia dónde siguen los demás. `cfg=` dice de dónde salieron los ajustes (`loaded`
+o `defaults`) y el path exacto del fichero; si la última escritura falló, la línea termina en
+`write failed: <motivo>`.
 
 ## 0b. El menú de ajustes (`PARAMETERS > MOD - MFT ARC`)
 
@@ -96,6 +101,23 @@ Al final de la lista de parámetros hay un grupo `MOD - MFT ARC` con 28 entradas
 8. Cambiar `arc 1 on row` a 1 y **cambiar de script** (SELECT → cualquier otro y volver): el
    valor tiene que seguir en 1 (el grupo se reconstruye en `script_post_init` con el valor que
    el mod está usando de verdad). Volver a 4.
+9. **Persistencia** (esto es lo que hace que el mod arranque como lo dejaste): girar un
+   parámetro cualquiera, esperar 2 s sin tocar nada y ejecutar `+ print status`: la línea tiene
+   que terminar en `cfg=loaded /home/we/dust/data/mft_arc/mft_arc.conf`. Apagar y encender el
+   norns (`SYSTEM > RESTART` basta): el valor sigue ahí y la línea dice `loaded`. Si dice
+   `defaults` o `write failed: ...`, ese es el motivo exacto (el directorio no existía y no se
+   pudo crear, la tarjeta está llena, ...). **No hace falta `+ save settings`**: el fichero se
+   escribe solo 1,5 s después del último giro, y también en `SYSTEM > SLEEP`
+   (`hook.system_pre_shutdown`, el hook que monome documenta para ese momento).
+10. **Dormir y volver**: `SYSTEM > SLEEP`, esperar a que se apague, encender. Sin tocar nada, los
+    anillos vuelven a mostrar lo que estaban mostrando (el mod se re-arma y repinta los 16
+    anillos desde `hook.system_post_startup`; no depende de que algún valor cambie).
+11. **Modulación desde fuera** (el caso que parecía "el arc no se refresca"): en `PARAMETERS`,
+   mapear dos parámetros del script a dos CC del 16n (`K3` sobre el parámetro → `map`), por
+   ejemplo los que dibujan los anillos 1 y 2. Mover el 16n **sin tocar el MFT**: los dos anillos
+   tienen que seguirlo. Si sólo responde el que no es `gain` (en NDLS el anillo 1 es `gain` y el
+   2 `cut`), el script está pidiendo el redibujo a medias: el mod ya marca `crops.dirty.arc` en
+   cada cambio de parámetro, así que con el mod cargado **los dos** deben seguir.
 
 Si el grupo no aparece: `params:clear()` de `script.clear()` (`lua/core/script.lua:108`) se
 lleva los parámetros de cualquier mod en cada cambio de script; el mod los vuelve a añadir

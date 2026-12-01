@@ -63,5 +63,5 @@ echo
 echo "installed. on the norns: SYSTEM > RESTART, then look for"
 echo "  loading mod: mft_arc (mft_arc/lib/mod)"
 echo "  mft_arc: 4 virtual arcs, 4 wired to vports"
-echo "and MFT_ARC 1..4 in SYSTEM > DEVICES > ARC."
+echo "and MFTARC 1..4 in SYSTEM > DEVICES > ARC."
 echo "settings: PARAMETERS > MOD - MFT ARC.   tests: lua $DUST/code/mft_arc/test/run.lua"

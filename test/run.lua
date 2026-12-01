@@ -16,6 +16,7 @@ local SPECS = {
   "out_queue_spec",
   "config_spec",
   "mod_spec",
+  "mod_live_spec",
   "mod_params_spec",
   "script_spec",
 }

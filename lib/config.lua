@@ -287,8 +287,22 @@ function M.encode(cfg)
   return table.concat(buf)
 end
 
+-- norns has no lfs, and a mod installed from maiden (;install) arrives with dust/code/<name>
+-- only: dust/data/<name> is ours to create. Without it io.open() fails and the settings
+-- were lost at the next restart without a word anywhere.
+local function ensure_dir(path)
+  local dir = path:match("^(.*)/[^/]*$")
+  if not dir or dir == "" then return false end
+  os.execute("mkdir -p '" .. dir:gsub("'", "'\\''") .. "' 2>/dev/null")
+  return true
+end
+
 function M.save(path, cfg)
   local f, err = io.open(path, "w")
+  if not f then
+    ensure_dir(path)
+    f, err = io.open(path, "w")
+  end
   if not f then return false, err end
   f:write("-- mft_arc config (generated, safe to delete)\nreturn ")
   f:write(M.encode(cfg))

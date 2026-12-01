@@ -41,7 +41,7 @@ tools/bench_hot_path.lua   host cost estimate of the output path
 ```
 
 ```bash
-~/.local/bin/lua test/run.lua          # 3466 checks
+~/.local/bin/lua test/run.lua          # 3491 checks
 ~/.local/bin/lua tools/bench_hot_path.lua
 ```
 
@@ -242,9 +242,16 @@ the patch is missing and the mod has already fallen back to this.
 #### Actions
 
 **`+ print status`** — the one-line summary in maiden (`m.status()`): device, native mode,
-arcs wired/registered, where arc 1 is, events, messages, rings pending, keepalive state.
+arcs wired/registered, where arc 1 is, events, messages, rings pending, keepalive state, and
+`cfg=loaded|defaults <path>` so the settings file can be checked without leaving the REPL.
 **`+ save settings`** — write `dust/data/mft_arc/mft_arc.conf` now.
 **`+ reload settings`** — read that file back, discarding whatever the menu holds unsaved.
+
+The file is written on its own 1.5 s after the last encoder turn, and once more on
+`SYSTEM > SLEEP` (`hook.system_pre_shutdown`), so what you set is what loads next time. The
+directory `dust/data/mft_arc/` is created by the mod when it is missing: a mod installed from
+maiden arrives as `dust/code/mft_arc` only, and a write that cannot happen is now reported in
+maiden (`settings NOT saved: <io error>`) instead of being lost in silence.
 
 #### Settings that live only in the file
 
@@ -332,10 +339,21 @@ mft_arc: 4 virtual arcs, 4 wired to vports
 mft_arc: arc 1 on row 4, settings in PARAMETERS > MOD - MFT ARC
 ```
 
-and `MFT_ARC 1..4` in `SYSTEM > DEVICES > ARC`. A script change tears the Lua side down
-(`script.lua` kills the clock, `midi.cleanup()` nils every `dev.event`, `params:clear()`
+and `MFTARC 1..4` in `SYSTEM > DEVICES > ARC` (the name carries no `arc <n>` on purpose: NDLS
+and others sniff it to tell an arc 2011 from a modern one). A script change tears the Lua side
+down (`script.lua` kills the clock, `midi.cleanup()` nils every `dev.event`, `params:clear()`
 empties the parameter set), so the mod re-arms from `hook.script_post_init` and stays wired —
-settings included — across script changes.
+settings included — across script changes. Waking up from `SYSTEM > SLEEP` is a fresh start
+(`hook.system_post_startup`): the mod re-arms and **repaints all sixteen rings**, because the
+panel may have kept the old picture or lost it while the display was off.
+
+**A parameter that changes from outside the panel repaints the ring.** Many scripts (NDLS
+among them) draw their arc only when they set their own dirty flag, and a parameter moved by a
+MIDI controller or from the menu does not touch that flag: the value changes underneath while
+the ring stays still until some knob happens to cause a redraw. norns runs the parameter action
+and nothing else (`lua/core/menu/params.lua` → `params:set`, no `redraw`), so the mod watches
+the parameter set — `ParamSet.set`/`set_raw`, one lookup per change — and asks the script to
+repaint (`crops.dirty.arc`) when a value moves. The action still runs; the mod only observes.
 
 Enable it in SYSTEM > MODS, then run `mft_arc_test`, which is a picture you can read rather
 than a diagnostic:

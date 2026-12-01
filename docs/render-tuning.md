@@ -77,6 +77,22 @@ nothing was ever drawn. `idle_minutes` (default **0 = never stop**) lets the dev
 after that many minutes without a change or an input: `m.status()` then reports
 `keepalive idle-off`.
 
+The two system hooks cover the rest of the lifecycle. `SYSTEM > SLEEP` is a fresh start when
+the unit comes back, and the panel may have kept the old picture or lost it while the display
+was off, so `hook.system_post_startup` re-arms the mod and calls `repaint()`: the queue's
+dedupe and `ring_render`'s identical-frame memo are both dropped, and all sixteen rings are
+sent again (frames and smoothed levels are untouched, so nothing jumps). `hook.system_pre_shutdown`
+writes the settings file, so `SYSTEM > SLEEP` never costs an edit.
+
+**A parameter that changes from outside the panel does not repaint anything by itself.** norns
+maps a MIDI CC to `params:set` (`lua/core/menu/params.lua:736-742`, no `silent`), the action
+runs, and the only redraw in that path is the *menu*'s. Scripts that draw their arc on demand
+(NDLS paints it only when `crops.dirty.arc` is true) therefore keep the old picture while the
+value moves underneath, until some other input causes a redraw — which looks exactly like a
+dead arc. The mod wraps `ParamSet.set`/`set_raw` once per parameter set and marks
+`crops.dirty.arc` when a value changes; the parameters' own actions still run, and `silent`
+writes (`mparams.sync`, pset loads) are left alone.
+
 
 ## Measured cost (host estimate)
 

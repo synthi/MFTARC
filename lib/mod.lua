@@ -43,6 +43,10 @@ local S -- the single runtime state (one MFT at a time)
 
 M.VIRTUAL_SERIAL = "virtual"
 M.NAME = "mft_arc"
+-- What norns shows in DEVICES > ARC and what a script reads as `a.device.name`. It must NOT
+-- contain "arc <n>": scripts sniff the device name (NDLS looks for "arc 2" to detect a 2011
+-- arc with two rings), and "mft_arc 2 virtual" answered yes to that question.
+M.DEVICE_NAME = "MFTARC"
 M.KEEPALIVE_S = 5 -- resend the last frame if nothing was sent for this long
 
 local function default_now(g)
@@ -83,7 +87,10 @@ local function new_state(opts)
     path = opts.path,
     cfg = nil,
     cfg_dir = nil,
+    cfg_found = nil,       -- did the file exist at start-up (defaults otherwise)
     cfg_dirty_at = nil,
+    save_err = nil,        -- last write error, so the menu can say what went wrong
+    save_warned = false,   -- one maiden line per failure, not one per tick
     params = opts.params or (g and g.params),
     rgb = nil,             -- [arc][ring] colour table, built by apply_config
     queue = nil,
@@ -125,8 +132,12 @@ local function new_state(opts)
   st.set_field = function(field, value) M.set_field(st, field, value) end
   st.on_status = function() st.log(M.status(st)) end
   st.on_save = function()
-    local ok = M.save_config(st)
-    st.log("mft_arc: settings " .. (ok and "saved to " or "NOT saved: ") .. tostring(st.cfg_dir))
+    local ok, err = M.save_config(st)
+    if ok then
+      st.log("mft_arc: settings saved to " .. tostring(st.cfg_dir))
+    else
+      st.log("mft_arc: settings NOT saved: " .. tostring(err))
+    end
   end
   st.on_reload = function()
     local cfg = M.reload_config(st)
@@ -290,7 +301,7 @@ function M.register_arcs(st)
       -- norns' own registration path (lua/core/arc.lua:206): it builds the device table,
       -- puts it in Arc.devices and refreshes the vports. Real arcs get small ids from
       -- matron (dev->id + 1), so ids 201-204 cannot collide with one.
-      pcall(add, id, M.VIRTUAL_SERIAL, M.NAME .. " " .. d, nil)
+      pcall(add, id, M.VIRTUAL_SERIAL, M.DEVICE_NAME .. " " .. d, nil)
       dev = Arc.devices[id]
     end
     if dev then
@@ -716,18 +727,35 @@ function M.rearm(st)
   return true
 end
 
--- hook.script_post_init:register() is idempotent (the hook table is keyed by name), so
+-- norns defines five mod hooks (lua/core/hook.lua:35-41). register() is keyed by name, so
 -- registering again after a re-init just replaces the same entry.
 local function install_lifecycle_hook(st)
   local g = st.globals
   local ok, h = pcall(require, "core/hook")
   if not ok or type(h) ~= "table" then h = g and g.hook end
-  local post = h and h.script_post_init
-  if not (post and post.register) then return false end
-  post:register(M.NAME, function()
-    if S then M.rearm(S) end
-  end)
-  return true
+  if type(h) ~= "table" then return false end
+  local post = h.script_post_init
+  if post and post.register then
+    post:register(M.NAME, function() if S then M.rearm(S) end end)
+  end
+  -- SYSTEM > SLEEP tears the Lua side down and coming back is a fresh start: the panel kept
+  -- whatever was on it (or lost it while the display was off), so re-arm and repaint all.
+  local up = h.system_post_startup
+  if up and up.register then
+    up:register(M.NAME, function()
+      if S then
+        M.rearm(S)
+        M.repaint(S)
+      end
+    end)
+  end
+  -- and write the settings before the power goes away
+  local down = h.system_pre_shutdown
+  if down and down.register then
+    down:register(M.NAME, function() if S then M.save_config(S) end end)
+  end
+  return (post and post.register ~= nil) or (up and up.register ~= nil)
+    or (down and down.register ~= nil)
 end
 
 -- Where the mod keeps its own settings: dust/data/mft_arc/. NOT norns.state.data, which is
@@ -751,14 +779,15 @@ function M.init(opts)
   if S then M.cleanup(S, true) end
   local st = new_state(opts)
   local dir = opts.path or config_dir(st)
-  local cfg
+  local cfg, found = nil, false
   if dir then
-    cfg = cfgmod.load(cfgmod.path(dir))
+    cfg, found = cfgmod.load(cfgmod.path(dir))
   else
     cfg = cfgmod.sanitise(cfgmod.merge(cfgmod.defaults, nil))
   end
   apply_config(st, cfg)
   st.cfg_dir = dir
+  st.cfg_found = found
   -- a script change must not leave the previous drawing frozen on the panel
   for d = 1, amap.ROWS do
     for r = 1, amap.COLS do af.all(st.slots[d][r].frame, 0) end
@@ -781,6 +810,10 @@ function M.init(opts)
   end
   st.log(string.format("mft_arc: arc 1 on row %d, settings in PARAMETERS > %s",
     cfg.primary_row, mparams.GROUP))
+  if dir then
+    st.log(string.format("mft_arc: settings %s %s",
+      found and "from" or "(defaults, no file at)", cfgmod.path(dir)))
+  end
   return st
 end
 
@@ -835,11 +868,18 @@ end
 
 function M.save_config(st)
   st = st or S
-  if not st or not st.cfg then return false end
+  if not st or not st.cfg then return false, "no config" end
   st.cfg_dirty_at = nil
   local dir = st.cfg_dir
-  if not dir then return false end
-  return cfgmod.save(cfgmod.path(dir), st.cfg)
+  if not dir then return false, "no config directory" end
+  local ok, err = cfgmod.save(cfgmod.path(dir), st.cfg)
+  if ok then
+    st.save_err = nil
+    st.cfg_found = true
+  else
+    st.save_err = tostring(err)
+  end
+  return ok, err
 end
 
 -- Re-read the file from disk (the "+ reload settings" trigger), discarding menu edits
@@ -867,7 +907,72 @@ function M.maybe_save(st)
   st = st or S
   if not st or not st.cfg_dirty_at or not st.cfg_dir then return false end
   if st.now() - st.cfg_dirty_at < M.SAVE_DELAY then return false end
-  return M.save_config(st)
+  local ok, err = M.save_config(st)
+  if not ok and not st.save_warned then
+    st.save_warned = true
+    st.log("mft_arc: settings NOT saved: " .. tostring(err))
+  end
+  return ok
+end
+
+-- The panel can lose the picture while we are not sending: norns went to SLEEP, the device
+-- was re-plugged, another program wrote the LEDs. What we believe is on screen lives in the
+-- queue (its dedupe against the last sent value) and in ring_render's identical-frame memo,
+-- so both are dropped here: the frames and the smoothed levels survive, and the next paint
+-- sends all sixteen rings again.
+function M.repaint(st)
+  st = st or S
+  if not st or not st.queue then return 0 end
+  st.queue:reset()
+  for d = 1, amap.ROWS do
+    for r = 1, amap.COLS do
+      local slot = st.slots[d][r]
+      if slot.st then slot.st.seen = nil; slot.st.settled = false end
+    end
+  end
+  return M.paint(st, false)
+end
+
+-- Scripts drive their own redraw, and some only do it when a dirty flag is set (NDLS paints
+-- its arc only when crops.dirty.arc is true). A parameter moved from MIDI or from the menu
+-- does not touch that flag, so the ring keeps the old picture while the value changes
+-- underneath: the modulated arc sits still until some other knob happens to cause a redraw.
+-- Watching the parameter set costs one table lookup per change and one boolean write, and it
+-- fixes the ring for every script that uses this pattern.
+local function poke_redraw(st)
+  local g = st.globals
+  local crops = g and g.crops
+  local dirty = crops and crops.dirty
+  if type(dirty) == "table" then dirty.arc = true end
+end
+
+-- Wrap ParamSet:set/set_raw once per parameter set. The parameters' own actions still run:
+-- this only observes. `silent` writes (mparams.sync, pset loads) are left alone on purpose.
+function M.hook_params(st)
+  st = st or S
+  if not st then return false end
+  local ps = st.params or (st.globals and st.globals.params)
+  if type(ps) ~= "table" then return false end
+  st.params = ps
+  local hook = ps.mft_arc_hook
+  if hook then hook.st = st; return true end -- already wrapped: follow the new state
+  local prev_set, prev_raw = ps.set, ps.set_raw
+  if type(prev_set) ~= "function" then return false end
+  hook = { st = st }
+  ps.mft_arc_hook = hook
+  ps.set = function(self, i, v, silent)
+    local r = prev_set(self, i, v, silent)
+    if silent ~= true then poke_redraw(hook.st) end
+    return r
+  end
+  if type(prev_raw) == "function" then
+    ps.set_raw = function(self, i, v, silent)
+      local r = prev_raw(self, i, v, silent)
+      if silent ~= true then poke_redraw(hook.st) end
+      return r
+    end
+  end
+  return true
 end
 
 -- The settings menu. Idempotent, and called again after every script change because
@@ -876,6 +981,7 @@ function M.add_params(st)
   st = st or S
   if not st then return false end
   if not st.params then st.params = st.globals and st.globals.params end
+  M.hook_params(st)
   return mparams.build(st, st.params)
 end
 
@@ -896,13 +1002,15 @@ function M.status(st)
     end
   end
   return string.format(
-    "mft_arc: %s | native=%s | arcs=%d/%d | arc1=row%d %s | %d events | %d msgs | %d rings pending%s%s",
+    "mft_arc: %s | native=%s | arcs=%d/%d | arc1=row%d %s | %d events | %d msgs | %d rings pending%s%s | cfg=%s %s%s",
     st.dev and st.dev.name or "no device", tostring(st.native), wired, st.arcs or 0,
     (st.cfg and st.cfg.primary_row) or 0, (st.cfg and st.cfg.row_dir) or "?",
     st.events, st.msgs,
     st.queue and st.queue:pending() or 0,
     st.cfg and st.cfg.out_mode == "position" and " (stock firmware)" or "",
-    st.keepalive_off and " | keepalive idle-off" or "")
+    st.keepalive_off and " | keepalive idle-off" or "",
+    st.cfg_found and "loaded" or "defaults", st.cfg_dir and cfgmod.path(st.cfg_dir) or "?",
+    st.save_err and ("  write failed: " .. st.save_err) or "")
 end
 
 -- norns loads a mod with require() and NOTHING else (lua/core/mods.lua:56-63: no mod.init()
